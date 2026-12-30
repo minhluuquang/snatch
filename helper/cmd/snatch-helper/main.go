@@ -86,7 +86,7 @@ func handleRequest(ch *messaging.Channel, runner *ytdlp.Runner, jobs *jobRegistr
 		})
 
 	case "probe":
-		probe, err := runner.Probe(req.URL, req.Referer, req.UserAgent, req.Cookies)
+		probe, err := runner.Probe(req.URL, req.Referer, req.UserAgent, req.MediaID, req.PlaylistIndex, req.Cookies)
 		if err != nil {
 			_ = ch.Write(messaging.Response{ID: req.ID, Event: "error", OK: false, Error: err.Error()})
 			return
@@ -115,7 +115,7 @@ func handleRequest(ch *messaging.Channel, runner *ytdlp.Runner, jobs *jobRegistr
 			jobs.unregister(jobID)
 		}()
 
-		runner.Download(ctx, req.URL, req.FormatID, req.Referer, req.UserAgent, req.Cookies, func(u ytdlp.ProgressUpdate) {
+		runner.Download(ctx, req.URL, req.FormatID, req.Referer, req.UserAgent, req.MediaID, req.PlaylistIndex, req.Cookies, func(u ytdlp.ProgressUpdate) {
 			_ = ch.Write(messaging.Response{
 				ID:         req.ID,
 				Event:      "progress",

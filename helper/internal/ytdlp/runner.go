@@ -29,11 +29,13 @@ type VideoFormat struct {
 }
 
 type ProbeResult struct {
-	Title      string        `json:"title"`
-	WebpageURL string        `json:"webpageUrl"`
-	Thumbnail  string        `json:"thumbnail,omitempty"`
-	Duration   float64       `json:"duration,omitempty"`
-	Formats    []VideoFormat `json:"formats"`
+	Title         string        `json:"title"`
+	WebpageURL    string        `json:"webpageUrl"`
+	Thumbnail     string        `json:"thumbnail,omitempty"`
+	Duration      float64       `json:"duration,omitempty"`
+	MediaID       string        `json:"mediaId,omitempty"`
+	PlaylistIndex int           `json:"playlistIndex,omitempty"`
+	Formats       []VideoFormat `json:"formats"`
 }
 
 type ProgressUpdate struct {
@@ -170,6 +172,7 @@ type rawFormat struct {
 }
 
 type rawInfo struct {
+	ID         string      `json:"id"`
 	Title      string      `json:"title"`
 	WebpageURL string      `json:"webpage_url"`
 	Thumbnail  string      `json:"thumbnail"`
@@ -178,7 +181,15 @@ type rawInfo struct {
 	Entries    []rawInfo   `json:"entries"`
 }
 
-func (r *Runner) Probe(targetURL, referer, userAgent string, cookies []messaging.CookieEntry) (*ProbeResult, error) {
+func isXURL(u string) bool {
+	lu := strings.ToLower(u)
+	return strings.Contains(lu, "://x.com/") ||
+		strings.Contains(lu, ".x.com/") ||
+		strings.Contains(lu, "://twitter.com/") ||
+		strings.Contains(lu, ".twitter.com/")
+}
+
+func (r *Runner) Probe(targetURL, referer, userAgent, mediaID string, playlistIndex int, cookies []messaging.CookieEntry) (*ProbeResult, error) {
 	if r.YtDlpPath == "" {
 		return nil, errors.New("yt-dlp binary not found")
 	}
@@ -211,15 +222,38 @@ func (r *Runner) Probe(targetURL, referer, userAgent string, cookies []messaging
 	if err := json.Unmarshal(out, &raw); err != nil {
 		return nil, err
 	}
+
+	selectedIdx := playlistIndex
+	selectedMediaID := mediaID
+
+	// Multi-video tweets (e.g. X carousels/slideshows) return entries[]
 	if len(raw.Formats) == 0 && len(raw.Entries) > 0 {
-		first := raw.Entries[0]
-		if first.Title == "" {
-			first.Title = raw.Title
+		chosen := 0
+		matched := false
+		if mediaID != "" {
+			for i, e := range raw.Entries {
+				if e.ID == mediaID {
+					chosen = i
+					matched = true
+					break
+				}
+			}
 		}
-		if first.WebpageURL == "" {
-			first.WebpageURL = raw.WebpageURL
+		if !matched && playlistIndex >= 1 && playlistIndex <= len(raw.Entries) {
+			chosen = playlistIndex - 1
 		}
-		raw = first
+		picked := raw.Entries[chosen]
+		selectedIdx = chosen + 1
+		if picked.ID != "" {
+			selectedMediaID = picked.ID
+		}
+		if picked.Title == "" {
+			picked.Title = raw.Title
+		}
+		if picked.WebpageURL == "" {
+			picked.WebpageURL = raw.WebpageURL
+		}
+		raw = picked
 	}
 
 	type scoredFormat struct {
@@ -287,15 +321,17 @@ func (r *Runner) Probe(targetURL, referer, userAgent string, cookies []messaging
 	}
 
 	return &ProbeResult{
-		Title:      raw.Title,
-		WebpageURL: webpage,
-		Thumbnail:  raw.Thumbnail,
-		Duration:   raw.Duration,
-		Formats:    formats,
+		Title:         raw.Title,
+		WebpageURL:    webpage,
+		Thumbnail:     raw.Thumbnail,
+		Duration:      raw.Duration,
+		MediaID:       selectedMediaID,
+		PlaylistIndex: selectedIdx,
+		Formats:       formats,
 	}, nil
 }
 
-func (r *Runner) Download(ctx context.Context, targetURL, formatID, referer, userAgent string, cookies []messaging.CookieEntry, onProgress func(ProgressUpdate)) {
+func (r *Runner) Download(ctx context.Context, targetURL, formatID, referer, userAgent, mediaID string, playlistIndex int, cookies []messaging.CookieEntry, onProgress func(ProgressUpdate)) {
 	if r.YtDlpPath == "" {
 		onProgress(ProgressUpdate{Status: "error", Error: "yt-dlp binary not found"})
 		return
@@ -321,6 +357,14 @@ func (r *Runner) Download(ctx context.Context, targetURL, formatID, referer, use
 		"-f", formatID,
 		"-o", outputTmpl,
 		"--print", "after_move:SNATCH_DONE|%(filepath)s",
+	}
+	// Never download an entire X multi-video slideshow when the user clicked a single video
+	if mediaID != "" {
+		args = append(args, "--match-filter", "id="+mediaID)
+	} else if playlistIndex > 0 {
+		args = append(args, "--playlist-items", strconv.Itoa(playlistIndex))
+	} else if isXURL(targetURL) {
+		args = append(args, "--playlist-items", "1")
 	}
 	if r.FFmpegPath != "" {
 		args = append(args, "--ffmpeg-location", filepath.Dir(r.FFmpegPath))

@@ -336,10 +336,13 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 async function probeWithFallback(
   targetUrl: string,
   mediaUrl: string | undefined,
+  mediaId: string | undefined,
+  playlistIndex: number | undefined,
   pageUrl: string | undefined,
   tabId: number | undefined
 ): Promise<ProbeResult> {
-  const cached = probeCache.get(targetUrl);
+  const cacheKey = `${targetUrl}#${mediaId ?? ""}:${playlistIndex ?? ""}`;
+  const cached = probeCache.get(cacheKey);
   if (cached && Date.now() - cached.at < PROBE_CACHE_TTL_MS) {
     return cached.probe;
   }
@@ -349,6 +352,8 @@ async function probeWithFallback(
     const res = await sendNative({
       action: "probe",
       url: targetUrl,
+      mediaId,
+      playlistIndex,
       referer: pageUrl ?? targetUrl,
       userAgent: navigator.userAgent,
       cookies,
@@ -356,9 +361,11 @@ async function probeWithFallback(
     const probe: ProbeResult = res.probe ?? {
       title: "Video",
       webpageUrl: targetUrl,
+      mediaId,
+      playlistIndex,
       formats: [],
     };
-    probeCache.set(targetUrl, { at: Date.now(), probe });
+    probeCache.set(cacheKey, { at: Date.now(), probe });
     return probe;
   } catch (primaryErr) {
     const fallbackUrl =
@@ -378,7 +385,7 @@ async function probeWithFallback(
       webpageUrl: fallbackUrl,
       formats: [],
     };
-    probeCache.set(targetUrl, { at: Date.now(), probe });
+    probeCache.set(cacheKey, { at: Date.now(), probe });
     return probe;
   }
 }
@@ -424,6 +431,8 @@ chrome.runtime.onMessage.addListener(
             const probe = await probeWithFallback(
               targetUrl,
               request.mediaUrl,
+              request.mediaId,
+              request.playlistIndex,
               request.pageUrl,
               sender.tab?.id
             );
@@ -444,6 +453,8 @@ chrome.runtime.onMessage.addListener(
               action: "download",
               url: targetUrl,
               formatId,
+              mediaId: request.mediaId,
+              playlistIndex: request.playlistIndex,
               referer: request.pageUrl ?? targetUrl,
               userAgent: navigator.userAgent,
               cookies,

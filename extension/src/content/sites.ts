@@ -2,6 +2,8 @@ export interface ResolvedVideoTarget {
   site: "youtube" | "x" | "generic";
   url: string;
   mediaUrl?: string;
+  mediaId?: string;
+  playlistIndex?: number;
   titleHint?: string;
 }
 
@@ -59,6 +61,53 @@ export function cleanXStatusUrl(rawUrl: string): string | null {
   }
 }
 
+function extractXMediaId(video: HTMLVideoElement): string | undefined {
+  const regex =
+    /\/(?:amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb|amplify_video|ext_tw_video|tweet_video)\/(\d+)\//i;
+
+  const candidates: string[] = [];
+  if (video.poster) candidates.push(video.poster);
+  if (video.currentSrc) candidates.push(video.currentSrc);
+  if (video.src) candidates.push(video.src);
+
+  // Also inspect poster/thumbnail <img> elements inside the same video player wrapper
+  const playerRoot = video.closest(
+    '[data-testid="videoPlayer"], [data-testid="videoComponent"], [data-testid="previewInterstitial"]'
+  );
+  if (playerRoot) {
+    playerRoot.querySelectorAll<HTMLImageElement>("img[src]").forEach((img) => {
+      if (img.src) candidates.push(img.src);
+    });
+  }
+
+  for (const url of candidates) {
+    const m = url.match(regex);
+    if (m?.[1]) return m[1];
+  }
+  return undefined;
+}
+
+function extractXVideoIndex(
+  video: HTMLVideoElement,
+  container: Element | null
+): number | undefined {
+  // 1. Direct /status/<id>/video/<N> URL
+  const urlMatch = window.location.pathname.match(/\/status\/\d+\/video\/(\d+)/);
+  if (urlMatch?.[1]) {
+    const n = parseInt(urlMatch[1], 10);
+    if (n >= 1) return n;
+  }
+
+  // 2. Position of this <video> inside its tweet/carousel container
+  if (container) {
+    const videos = Array.from(container.querySelectorAll("video"));
+    const idx = videos.indexOf(video);
+    if (idx >= 0) return idx + 1;
+  }
+
+  return 1;
+}
+
 function cleanPageTitle(): string {
   return document.title
     .replace(/\s*[-–—]\s*YouTube$/i, "")
@@ -101,6 +150,9 @@ function resolveYouTubeVideo(video: HTMLVideoElement): ResolvedVideoTarget | nul
 }
 
 function resolveXVideo(video: HTMLVideoElement): ResolvedVideoTarget | null {
+  const mediaId = extractXMediaId(video);
+
+  // 1. Quoted tweet card
   const quoteCard = video.closest('[role="link"]');
   if (quoteCard) {
     const qLinks = quoteCard.querySelectorAll<HTMLAnchorElement>('a[href*="/status/"]');
@@ -108,21 +160,35 @@ function resolveXVideo(video: HTMLVideoElement): ResolvedVideoTarget | null {
       const cleaned = cleanXStatusUrl(a.href);
       if (cleaned) {
         const text = quoteCard.querySelector('[data-testid="tweetText"]')?.textContent?.trim();
-        return { site: "x", url: cleaned, titleHint: text?.slice(0, 72) || "X Video" };
+        return {
+          site: "x",
+          url: cleaned,
+          mediaId,
+          playlistIndex: extractXVideoIndex(video, quoteCard),
+          titleHint: text?.slice(0, 72) || "X Video",
+        };
       }
     }
   }
 
+  // 2. Standard tweet article (home feed, detail page, slideshow/carousel)
   const article = video.closest('article[data-testid="tweet"], article');
   if (article) {
     const tweetText = article.querySelector('[data-testid="tweetText"]')?.textContent?.trim();
+    const playlistIndex = extractXVideoIndex(video, article);
     const timeLink = article
       .querySelector<HTMLAnchorElement>('a[href*="/status/"] time')
       ?.closest("a");
     if (timeLink?.href) {
       const cleaned = cleanXStatusUrl(timeLink.href);
       if (cleaned) {
-        return { site: "x", url: cleaned, titleHint: tweetText?.slice(0, 72) || "X Video" };
+        return {
+          site: "x",
+          url: cleaned,
+          mediaId,
+          playlistIndex,
+          titleHint: tweetText?.slice(0, 72) || "X Video",
+        };
       }
     }
 
@@ -130,14 +196,27 @@ function resolveXVideo(video: HTMLVideoElement): ResolvedVideoTarget | null {
     for (const a of anyStatus) {
       const cleaned = cleanXStatusUrl(a.href);
       if (cleaned) {
-        return { site: "x", url: cleaned, titleHint: tweetText?.slice(0, 72) || "X Video" };
+        return {
+          site: "x",
+          url: cleaned,
+          mediaId,
+          playlistIndex,
+          titleHint: tweetText?.slice(0, 72) || "X Video",
+        };
       }
     }
   }
 
+  // 3. Direct tweet / video modal URL
   const fromLocation = cleanXStatusUrl(window.location.href);
   if (fromLocation) {
-    return { site: "x", url: fromLocation, titleHint: cleanPageTitle() || "X Video" };
+    return {
+      site: "x",
+      url: fromLocation,
+      mediaId,
+      playlistIndex: extractXVideoIndex(video, document.body),
+      titleHint: cleanPageTitle() || "X Video",
+    };
   }
 
   return null;

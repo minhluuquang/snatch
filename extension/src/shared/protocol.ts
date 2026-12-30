@@ -69,6 +69,8 @@ export interface ProbeResult {
   webpageUrl: string;
   thumbnail?: string;
   duration?: number;
+  mediaId?: string;
+  playlistIndex?: number;
   formats: VideoFormat[];
 }
 
@@ -116,11 +118,20 @@ export interface SniffedMedia {
 
 export type ExtensionRequest =
   | { type: "PING_HELPER" }
-  | { type: "PROBE_VIDEO"; url: string; mediaUrl?: string; pageUrl?: string }
+  | {
+      type: "PROBE_VIDEO";
+      url: string;
+      mediaUrl?: string;
+      mediaId?: string;
+      playlistIndex?: number;
+      pageUrl?: string;
+    }
   | {
       type: "START_DOWNLOAD";
       url: string;
       mediaUrl?: string;
+      mediaId?: string;
+      playlistIndex?: number;
       title?: string;
       formatId?: string;
       qualityLabel?: string;
@@ -155,6 +166,8 @@ export interface NativeRequest {
     | "update_ytdlp";
   url?: string;
   formatId?: string;
+  mediaId?: string;
+  playlistIndex?: number;
   jobId?: string;
   cookies?: CookieEntry[];
   referer?: string;

@@ -7,13 +7,30 @@ import { resolveVideoTarget } from "./sites";
 
 const MIN_VIDEO_WIDTH = 200;
 const MIN_VIDEO_HEIGHT = 120;
-const HOVER_GRACE_MS = 240;
+const HOVER_GRACE_MS = 260;
 const SAVED_DISMISS_MS = 4500;
 const RING_CIRCUMFERENCE = 2 * Math.PI * 6.5; // r = 6.5 -> ~40.84
-const COMPACT_WIDTH = 32;
-const EXPANDED_SPLIT_WIDTH = 62;
+
+// Exact pre-computed stage widths -> ZERO synchronous scrollWidth layout reads during morph!
+const W_COMPACT = 32;
+const W_SPLIT = 64;
+const W_PROGRESS = 98;
+const W_MERGING = 116;
+const W_SAVED = 128;
+const W_SAVED_NO_SHOW = 92;
+const W_ERROR = 118;
 
 type PillMode = "idle" | "downloading" | "saved" | "error";
+
+interface DownloadReqPayload {
+  url: string;
+  mediaUrl?: string;
+  mediaId?: string;
+  playlistIndex?: number;
+  title?: string;
+  formatId?: string;
+  qualityLabel?: string;
+}
 
 interface OverlayState {
   video: HTMLVideoElement;
@@ -21,44 +38,45 @@ interface OverlayState {
   wrap: HTMLDivElement;
   pill: HTMLDivElement;
   menu: HTMLDivElement;
-  // Layers for true cross-fade + width morphing (zero display:none snaps)
+
   idleLayer: HTMLDivElement;
   quickBtn: HTMLButtonElement;
   chevronBtn: HTMLButtonElement;
 
   progressLayer: HTMLDivElement;
-  progressInner: HTMLDivElement;
   ringArc: SVGCircleElement;
   progressLabel: HTMLSpanElement;
   cancelBtn: HTMLButtonElement;
 
   savedLayer: HTMLDivElement;
-  savedInner: HTMLDivElement;
+  checkPath: SVGPathElement;
   showBtn: HTMLButtonElement;
 
   errorLayer: HTMLDivElement;
-  errorInner: HTMLDivElement;
   retryBtn: HTMLButtonElement;
 
   mode: PillMode;
   videoHovered: boolean;
   pillHovered: boolean;
   menuOpen: boolean;
-  lastUrl: string;
-  lastRequest: {
-    url: string;
-    mediaUrl?: string;
-    title?: string;
-    formatId?: string;
-    qualityLabel?: string;
-  } | null;
+  lastTargetKey: string;
+  lastRequest: DownloadReqPayload | null;
   activeJobId: string | null;
   savedOutputPath: string | null;
   leaveTimer: number | null;
   dismissTimer: number | null;
   lastRightX: number;
   lastTopY: number;
+  lastWidth: number;
   shown: boolean;
+
+  // Silky 60/120fps rAF progress ring damper
+  displayPct: number;
+  targetPct: number;
+  isMerging: boolean;
+  pendingDonePath: string | null;
+  pendingDone: boolean;
+  lerpRafId: number | null;
 }
 
 const observedVideos = new Set<HTMLVideoElement>();
@@ -89,6 +107,12 @@ function stopSiteEvents(el: HTMLElement): void {
 const SHADOW_STYLES = `
   :host {
     all: initial;
+    --spring: linear(
+      0, 0.008, 0.032 2.2%, 0.125 5.1%, 0.495 12.1%, 0.785 18.8%,
+      0.942 24.9%, 1.015 30.8%, 1.036 36.2%, 1.033 41.8%,
+      1.015 51.6%, 1.003 62.5%, 0.999 76.2%, 1
+    );
+    --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   }
   .wrap {
     position: absolute;
@@ -101,53 +125,53 @@ const SHADOW_STYLES = `
     -webkit-font-smoothing: antialiased;
     user-select: none;
     opacity: 0;
-    transform: translateY(-2px) scale(0.92);
+    transform: translate3d(0, -3px, 0) scale(0.9);
     transform-origin: top right;
     pointer-events: none;
-    transition: opacity 200ms cubic-bezier(0.22, 1, 0.36, 1),
-                transform 240ms cubic-bezier(0.32, 0.72, 0, 1);
+    will-change: transform, opacity;
+    transition: opacity 200ms var(--ease-out),
+                transform 360ms var(--spring);
   }
   .wrap.visible,
   .wrap:focus-within {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translate3d(0, 0, 0) scale(1);
     pointer-events: auto;
   }
 
-  /* Dynamic Island right-anchored morphing capsule */
+  /* 120fps Dynamic Island capsule: NO backdrop-filter readback stall over hardware <video>! */
   .pill {
     position: relative;
     height: 32px;
-    width: ${COMPACT_WIDTH}px;
+    width: ${W_COMPACT}px;
     border-radius: 999px;
-    background: rgba(22, 21, 20, 0.88);
-    border: 1px solid rgba(245, 243, 239, 0.13);
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-    backdrop-filter: blur(18px) saturate(145%);
-    -webkit-backdrop-filter: blur(18px) saturate(145%);
+    background: linear-gradient(180deg, rgba(34, 31, 29, 0.95) 0%, rgba(21, 19, 18, 0.95) 100%);
+    border: 1px solid rgba(245, 243, 239, 0.14);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.08);
     color: #F5F3EF;
     overflow: hidden;
-    transition: width 320ms cubic-bezier(0.32, 0.72, 0, 1),
+    contain: layout style;
+    will-change: width, transform;
+    transition: width 440ms var(--spring),
                 border-color 220ms ease,
-                box-shadow 260ms ease,
-                background 200ms ease;
+                box-shadow 260ms ease;
   }
   .pill:hover {
-    border-color: rgba(245, 243, 239, 0.24);
+    border-color: rgba(245, 243, 239, 0.25);
   }
   .pill.mode-downloading {
-    border-color: rgba(229, 154, 84, 0.34);
-    box-shadow: 0 6px 22px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(229, 154, 84, 0.08);
+    border-color: rgba(229, 154, 84, 0.38);
+    box-shadow: 0 6px 22px rgba(0, 0, 0, 0.46), 0 0 0 1px rgba(229, 154, 84, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.08);
   }
   .pill.mode-saved {
-    border-color: rgba(110, 231, 183, 0.38);
-    box-shadow: 0 6px 22px rgba(0, 0, 0, 0.45), 0 0 12px rgba(110, 231, 183, 0.14);
+    border-color: rgba(110, 231, 183, 0.44);
+    box-shadow: 0 6px 22px rgba(0, 0, 0, 0.46), 0 0 14px rgba(110, 231, 183, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.08);
   }
   .pill.mode-error {
-    border-color: rgba(248, 113, 113, 0.36);
+    border-color: rgba(248, 113, 113, 0.40);
   }
 
-  /* Cross-fading morph layers inside the capsule */
+  /* Pure compositor cross-fade layers (ZERO filter:blur offscreen passes!) */
   .layer {
     position: absolute;
     inset: 0;
@@ -155,26 +179,41 @@ const SHADOW_STYLES = `
     align-items: center;
     justify-content: flex-end;
     opacity: 0;
-    transform: scale(0.88);
-    filter: blur(2px);
+    transform: scale(0.92);
     pointer-events: none;
-    transition: opacity 210ms cubic-bezier(0.22, 1, 0.36, 1),
-                transform 260ms cubic-bezier(0.32, 0.72, 0, 1),
-                filter 210ms ease;
+    will-change: opacity, transform;
+    transition: opacity 190ms var(--ease-out),
+                transform 340ms var(--spring);
   }
   .layer.active {
     opacity: 1;
     transform: scale(1);
-    filter: blur(0);
     pointer-events: auto;
   }
 
-  /* Idle circle -> split pill expansion */
+  /* Idle layout: [ ▾ | ↓ ] — ↓ is pinned stationary on the right so it NEVER jumps away from cursor! */
   .idle-inner {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    height: 100%;
+    width: 100%;
+  }
+  .left-drawer {
     display: inline-flex;
     align-items: center;
     height: 100%;
-    flex-direction: row;
+    opacity: 0;
+    transform: translate3d(8px, 0, 0) scale(0.86);
+    pointer-events: none;
+    will-change: opacity, transform;
+    transition: opacity 180ms var(--ease-out),
+                transform 380ms var(--spring);
+  }
+  .pill.expanded .left-drawer {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+    pointer-events: auto;
   }
   .split-main,
   .split-chev {
@@ -188,44 +227,29 @@ const SHADOW_STYLES = `
     justify-content: center;
     cursor: pointer;
     padding: 0;
-    transition: background 140ms ease, color 140ms ease, width 280ms cubic-bezier(0.32, 0.72, 0, 1), opacity 200ms ease, transform 240ms cubic-bezier(0.32, 0.72, 0, 1);
+    flex-shrink: 0;
+    transition: background 140ms ease, color 140ms ease, transform 120ms var(--ease-out);
   }
   .split-main {
     width: 30px;
-    flex-shrink: 0;
+    border-radius: 0 999px 999px 0;
+  }
+  .pill:not(.expanded) .split-main {
+    border-radius: 999px;
   }
   .split-main:hover {
-    background: rgba(229, 154, 84, 0.18);
+    background: rgba(229, 154, 84, 0.20);
     color: #E59A54;
   }
-  .split-reveal {
-    display: inline-flex;
-    align-items: center;
-    width: 0;
-    opacity: 0;
-    overflow: hidden;
-    transform: translateX(4px);
-    pointer-events: none;
-    transition: width 300ms cubic-bezier(0.32, 0.72, 0, 1),
-                opacity 200ms ease,
-                transform 260ms cubic-bezier(0.32, 0.72, 0, 1);
-  }
-  .pill.expanded .split-reveal {
-    width: 30px;
-    opacity: 1;
-    transform: translateX(0);
-    pointer-events: auto;
-  }
-  .split-divider {
-    width: 1px;
-    height: 14px;
-    background: rgba(245, 243, 239, 0.13);
-    flex-shrink: 0;
+  .split-main:active,
+  .split-chev:active,
+  .mini-action:active {
+    transform: scale(0.88);
   }
   .split-chev {
-    width: 29px;
+    width: 31px;
     color: #A8A29E;
-    flex-shrink: 0;
+    border-radius: 999px 0 0 999px;
   }
   .split-chev:hover,
   .split-chev.open {
@@ -233,21 +257,28 @@ const SHADOW_STYLES = `
     color: #F5F3EF;
   }
   .split-chev svg {
-    transition: transform 220ms cubic-bezier(0.32, 0.72, 0, 1);
+    transition: transform 340ms var(--spring);
   }
   .split-chev.open svg {
     transform: rotate(180deg);
   }
+  .split-divider {
+    width: 1px;
+    height: 14px;
+    background: rgba(245, 243, 239, 0.13);
+    flex-shrink: 0;
+  }
 
-  /* State inner containers (measured for exact dynamic width morph) */
+  /* Active / Saved / Error inner rows */
   .state-inner {
-    display: inline-flex;
+    display: flex;
     align-items: center;
+    justify-content: center;
     gap: 7px;
+    width: 100%;
     height: 100%;
-    padding: 0 9px 0 10px;
+    padding: 0 9px;
     white-space: nowrap;
-    width: max-content;
     font-size: 12px;
     font-weight: 500;
     font-variant-numeric: tabular-nums;
@@ -268,12 +299,26 @@ const SHADOW_STYLES = `
     stroke: #E59A54;
     stroke-width: 2;
     stroke-linecap: round;
-    transition: stroke-dashoffset 180ms ease;
+    /* No CSS transition needed — driven at silky 60/120fps by rAF lerp! */
   }
   .pct-text {
     color: #F5F3EF;
-    min-width: 28px;
+    min-width: 30px;
     text-align: left;
+  }
+  .check-path {
+    stroke: #6EE7B7;
+    stroke-width: 1.9;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-dasharray: 20;
+    stroke-dashoffset: 20;
+  }
+  .layer.active .check-path {
+    animation: drawCheck 340ms var(--ease-out) 60ms forwards;
+  }
+  @keyframes drawCheck {
+    to { stroke-dashoffset: 0; }
   }
   .mini-action {
     appearance: none;
@@ -285,7 +330,7 @@ const SHADOW_STYLES = `
     padding: 2px 6px;
     border-radius: 999px;
     cursor: pointer;
-    transition: background 140ms ease, color 140ms ease;
+    transition: background 140ms ease, color 140ms ease, transform 120ms var(--ease-out);
   }
   .mini-action:hover {
     background: rgba(245, 243, 239, 0.12);
@@ -293,10 +338,10 @@ const SHADOW_STYLES = `
   }
   .mini-action.accent {
     color: #E59A54;
-    background: rgba(229, 154, 84, 0.15);
+    background: rgba(229, 154, 84, 0.16);
   }
   .mini-action.accent:hover {
-    background: rgba(229, 154, 84, 0.26);
+    background: rgba(229, 154, 84, 0.28);
   }
   .saved-label {
     color: #F5F3EF;
@@ -315,23 +360,23 @@ const SHADOW_STYLES = `
     width: 224px;
     max-height: 290px;
     overflow-y: auto;
-    background: rgba(24, 22, 20, 0.94);
-    border: 1px solid rgba(245, 243, 239, 0.11);
+    background: rgba(24, 22, 20, 0.95);
+    border: 1px solid rgba(245, 243, 239, 0.12);
     border-radius: 12px;
     padding: 5px;
-    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.54), inset 0 1px 0 rgba(255, 255, 255, 0.05);
-    backdrop-filter: blur(20px) saturate(140%);
-    -webkit-backdrop-filter: blur(20px) saturate(140%);
+    box-shadow: 0 16px 38px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    backdrop-filter: blur(18px) saturate(135%);
+    -webkit-backdrop-filter: blur(18px) saturate(135%);
     display: none;
     transform-origin: top right;
   }
   .menu.open {
     display: block;
-    animation: menuIn 180ms cubic-bezier(0.32, 0.72, 0, 1);
+    animation: menuIn 280ms var(--spring);
   }
   @keyframes menuIn {
-    from { opacity: 0; transform: translateY(-5px) scale(0.96); }
-    to   { opacity: 1; transform: translateY(0) scale(1); }
+    from { opacity: 0; transform: translate3d(0, -6px, 0) scale(0.95); }
+    to   { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
   }
   .menu-title {
     padding: 5px 8px 6px;
@@ -366,7 +411,7 @@ const SHADOW_STYLES = `
     transition: background 120ms ease, color 120ms ease;
   }
   .menu-item:hover {
-    background: rgba(229, 154, 84, 0.14);
+    background: rgba(229, 154, 84, 0.15);
   }
   .menu-item.best .item-label {
     color: #E59A54;
@@ -417,22 +462,74 @@ function syncPillMorph(ov: OverlayState): void {
   ov.savedLayer.classList.toggle("active", ov.mode === "saved");
   ov.errorLayer.classList.toggle("active", ov.mode === "error");
 
-  let targetWidth = COMPACT_WIDTH;
+  let targetWidth = W_COMPACT;
   if (ov.mode === "idle") {
-    targetWidth = isExpandedIdle ? EXPANDED_SPLIT_WIDTH : COMPACT_WIDTH;
+    targetWidth = isExpandedIdle ? W_SPLIT : W_COMPACT;
   } else if (ov.mode === "downloading") {
-    targetWidth = Math.max(88, Math.ceil(ov.progressInner.scrollWidth) + 2);
+    targetWidth = ov.isMerging ? W_MERGING : W_PROGRESS;
   } else if (ov.mode === "saved") {
-    targetWidth = Math.max(92, Math.ceil(ov.savedInner.scrollWidth) + 2);
+    targetWidth = ov.savedOutputPath ? W_SAVED : W_SAVED_NO_SHOW;
   } else if (ov.mode === "error") {
-    targetWidth = Math.max(96, Math.ceil(ov.errorInner.scrollWidth) + 2);
+    targetWidth = W_ERROR;
   }
 
-  ov.pill.style.width = `${targetWidth}px`;
+  if (targetWidth !== ov.lastWidth) {
+    ov.lastWidth = targetWidth;
+    ov.pill.style.width = `${targetWidth}px`;
+  }
+}
+
+function stopProgressLerp(ov: OverlayState): void {
+  if (ov.lerpRafId !== null) {
+    cancelAnimationFrame(ov.lerpRafId);
+    ov.lerpRafId = null;
+  }
+}
+
+function tickProgressLerp(ov: OverlayState): void {
+  ov.lerpRafId = null;
+  if (ov.mode !== "downloading") return;
+
+  const diff = ov.targetPct - ov.displayPct;
+  if (Math.abs(diff) <= 0.25) {
+    ov.displayPct = ov.targetPct;
+  } else {
+    ov.displayPct += diff * (ov.pendingDone ? 0.28 : 0.16);
+  }
+
+  const offset = RING_CIRCUMFERENCE * (1 - ov.displayPct / 100);
+  ov.ringArc.style.strokeDashoffset = `${offset.toFixed(2)}`;
+  ov.progressLabel.textContent = ov.isMerging
+    ? "Merging"
+    : `${Math.round(ov.displayPct)}%`;
+
+  if (ov.pendingDone && ov.displayPct >= 99.5) {
+    ov.pendingDone = false;
+    ov.savedOutputPath = ov.pendingDonePath;
+    ov.pendingDonePath = null;
+    ov.showBtn.style.display = ov.savedOutputPath ? "inline-flex" : "none";
+    setMode(ov, "saved");
+    return;
+  }
+
+  if (ov.displayPct !== ov.targetPct || ov.pendingDone) {
+    ov.lerpRafId = requestAnimationFrame(() => tickProgressLerp(ov));
+  }
+}
+
+function kickProgressLerp(ov: OverlayState): void {
+  if (ov.lerpRafId === null) {
+    ov.lerpRafId = requestAnimationFrame(() => tickProgressLerp(ov));
+  }
 }
 
 function setMode(ov: OverlayState, mode: PillMode): void {
   ov.mode = mode;
+  if (mode !== "downloading") {
+    stopProgressLerp(ov);
+    ov.isMerging = false;
+    ov.pendingDone = false;
+  }
 
   if (ov.dismissTimer !== null) {
     window.clearTimeout(ov.dismissTimer);
@@ -460,9 +557,11 @@ function updateProgressVisual(ov: OverlayState, job: DownloadJob): void {
   if (job.status === "done") {
     activeJobToOverlay.delete(job.id);
     ov.activeJobId = null;
-    ov.savedOutputPath = job.outputPath ?? null;
-    ov.showBtn.style.display = ov.savedOutputPath ? "inline-flex" : "none";
-    setMode(ov, "saved");
+    ov.isMerging = false;
+    ov.targetPct = 100;
+    ov.pendingDone = true;
+    ov.pendingDonePath = job.outputPath ?? null;
+    kickProgressLerp(ov);
     return;
   }
   if (job.status === "error") {
@@ -478,13 +577,16 @@ function updateProgressVisual(ov: OverlayState, job: DownloadJob): void {
     return;
   }
 
-  const pct = Math.max(0, Math.min(100, job.progress || 0));
-  const offset = RING_CIRCUMFERENCE * (1 - pct / 100);
-  ov.ringArc.style.strokeDashoffset = `${offset.toFixed(2)}`;
-  const nextLabel = job.status === "merging" ? "Merging" : `${Math.round(pct)}%`;
-  if (ov.progressLabel.textContent !== nextLabel) {
-    ov.progressLabel.textContent = nextLabel;
+  const nextMerging = job.status === "merging";
+  if (nextMerging !== ov.isMerging) {
+    ov.isMerging = nextMerging;
     syncPillMorph(ov);
+  }
+
+  const incoming = Math.max(0, Math.min(99, job.progress || 0));
+  if (incoming > ov.targetPct) {
+    ov.targetPct = incoming;
+    kickProgressLerp(ov);
   }
 }
 
@@ -508,25 +610,27 @@ function ensureStorageListener(): void {
 
 async function triggerDownload(
   ov: OverlayState,
-  opts: {
-    url: string;
-    mediaUrl?: string;
-    title?: string;
-    formatId?: string;
-    qualityLabel?: string;
-  }
+  opts: DownloadReqPayload
 ): Promise<void> {
   ov.lastRequest = opts;
   closeMenu(ov);
-  ov.ringArc.style.strokeDashoffset = `${RING_CIRCUMFERENCE}`;
+  ov.displayPct = 0;
+  ov.targetPct = 4; // subtle immediate launch cue
+  ov.isMerging = false;
+  ov.pendingDone = false;
+  ov.pendingDonePath = null;
+  ov.ringArc.style.strokeDashoffset = `${RING_CIRCUMFERENCE.toFixed(2)}`;
   ov.progressLabel.textContent = "0%";
   setMode(ov, "downloading");
+  kickProgressLerp(ov);
 
   try {
     const res = (await chrome.runtime.sendMessage({
       type: "START_DOWNLOAD",
       url: opts.url,
       mediaUrl: opts.mediaUrl,
+      mediaId: opts.mediaId,
+      playlistIndex: opts.playlistIndex,
       pageUrl: window.location.href,
       title: opts.title,
       formatId: opts.formatId,
@@ -556,8 +660,7 @@ function closeMenu(ov: OverlayState): void {
 function renderQualityMenu(
   ov: OverlayState,
   probe: ProbeResult,
-  targetUrl: string,
-  mediaUrl?: string
+  target: { url: string; mediaUrl?: string; mediaId?: string; playlistIndex?: number }
 ): void {
   ov.menu.innerHTML = "";
 
@@ -594,8 +697,10 @@ function renderQualityMenu(
       ev.stopPropagation();
       ev.preventDefault();
       void triggerDownload(ov, {
-        url: probe.webpageUrl || targetUrl,
-        mediaUrl,
+        url: probe.webpageUrl || target.url,
+        mediaUrl: target.mediaUrl,
+        mediaId: probe.mediaId || target.mediaId,
+        playlistIndex: probe.playlistIndex || target.playlistIndex,
         title: probe.title || "Video",
         formatId,
         qualityLabel,
@@ -636,29 +741,15 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
   const pill = document.createElement("div");
   pill.className = "pill";
 
-  // Layer 1: Idle circle -> expands leftward to [ ↓ | ▾ ]
+  // Layer 1: [ ▾ | ↓ ] — ↓ stays pinned right, ▾ glides open to the left
   const idleLayer = document.createElement("div");
   idleLayer.className = "layer active";
 
   const idleInner = document.createElement("div");
   idleInner.className = "idle-inner";
 
-  const quickBtn = document.createElement("button");
-  quickBtn.type = "button";
-  quickBtn.className = "split-main";
-  quickBtn.title = "Instant download (Snatch)";
-  quickBtn.setAttribute("aria-label", "Snatch video");
-  quickBtn.innerHTML = `
-    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path d="M8 2.25v7.5m0 0L4.75 6.5M8 9.75l3.25-3.25M3 13h10" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
-    </svg>
-  `;
-
-  const splitReveal = document.createElement("div");
-  splitReveal.className = "split-reveal";
-
-  const divider = document.createElement("span");
-  divider.className = "split-divider";
+  const leftDrawer = document.createElement("div");
+  leftDrawer.className = "left-drawer";
 
   const chevronBtn = document.createElement("button");
   chevronBtn.type = "button";
@@ -671,8 +762,22 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
     </svg>
   `;
 
-  splitReveal.append(divider, chevronBtn);
-  idleInner.append(quickBtn, splitReveal);
+  const divider = document.createElement("span");
+  divider.className = "split-divider";
+  leftDrawer.append(chevronBtn, divider);
+
+  const quickBtn = document.createElement("button");
+  quickBtn.type = "button";
+  quickBtn.className = "split-main";
+  quickBtn.title = "Instant download (Snatch)";
+  quickBtn.setAttribute("aria-label", "Snatch video");
+  quickBtn.innerHTML = `
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M8 2.25v7.5m0 0L4.75 6.5M8 9.75l3.25-3.25M3 13h10" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+  `;
+
+  idleInner.append(leftDrawer, quickBtn);
   idleLayer.appendChild(idleInner);
 
   // Layer 2: Morphing Progress [ ◔ 42% × ]
@@ -706,10 +811,11 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
   savedInner.className = "state-inner";
   savedInner.innerHTML = `
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path d="M3.5 8.5l3 3 6-6.5" stroke="#6EE7B7" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+      <path class="check-path" d="M3.2 8.4l3.1 3.1 6.5-6.8"/>
     </svg>
     <span class="saved-label">Saved</span>
   `;
+  const checkPath = savedInner.querySelector<SVGPathElement>(".check-path")!;
   const showBtn = document.createElement("button");
   showBtn.type = "button";
   showBtn.className = "mini-action accent";
@@ -750,21 +856,19 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
     quickBtn,
     chevronBtn,
     progressLayer,
-    progressInner,
     ringArc,
     progressLabel,
     cancelBtn,
     savedLayer,
-    savedInner,
+    checkPath,
     showBtn,
     errorLayer,
-    errorInner,
     retryBtn,
     mode: "idle",
     videoHovered: false,
     pillHovered: false,
     menuOpen: false,
-    lastUrl: "",
+    lastTargetKey: "",
     lastRequest: null,
     activeJobId: null,
     savedOutputPath: null,
@@ -772,7 +876,14 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
     dismissTimer: null,
     lastRightX: -9999,
     lastTopY: -9999,
+    lastWidth: W_COMPACT,
     shown: false,
+    displayPct: 0,
+    targetPct: 0,
+    isMerging: false,
+    pendingDonePath: null,
+    pendingDone: false,
+    lerpRafId: null,
   };
 
   wrap.addEventListener("pointerenter", () => {
@@ -808,20 +919,22 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
     }
   });
 
-  // Left side: 1-click instant download
+  // Right side: stationary 1-click instant download
   quickBtn.addEventListener("click", (ev) => {
     ev.stopPropagation();
     ev.preventDefault();
     const target = resolveVideoTarget(video);
-    ov.lastUrl = target.url;
+    ov.lastTargetKey = `${target.url}#${target.mediaId ?? ""}:${target.playlistIndex ?? ""}`;
     void triggerDownload(ov, {
       url: target.url,
       mediaUrl: target.mediaUrl,
+      mediaId: target.mediaId,
+      playlistIndex: target.playlistIndex,
       title: target.titleHint,
     });
   });
 
-  // Right side: open scannable quality picker
+  // Left drawer: quality picker popover
   chevronBtn.addEventListener("click", async (ev) => {
     ev.stopPropagation();
     ev.preventDefault();
@@ -836,7 +949,7 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
     }
 
     const target = resolveVideoTarget(video);
-    ov.lastUrl = target.url;
+    ov.lastTargetKey = `${target.url}#${target.mediaId ?? ""}:${target.playlistIndex ?? ""}`;
     ov.menuOpen = true;
     ov.menu.classList.add("open");
     ov.chevronBtn.classList.add("open");
@@ -848,6 +961,8 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
         type: "PROBE_VIDEO",
         url: target.url,
         mediaUrl: target.mediaUrl,
+        mediaId: target.mediaId,
+        playlistIndex: target.playlistIndex,
         pageUrl: window.location.href,
       })) as { ok?: boolean; probe?: ProbeResult; error?: string };
 
@@ -859,7 +974,7 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
         return;
       }
 
-      renderQualityMenu(ov, response.probe, target.url, target.mediaUrl);
+      renderQualityMenu(ov, response.probe, target);
     } catch (err) {
       if (!ov.menuOpen) return;
       ov.menu.innerHTML = `<div class="menu-status">${
@@ -904,6 +1019,7 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
 function destroyOverlay(video: HTMLVideoElement): void {
   const ov = overlays.get(video);
   if (!ov) return;
+  stopProgressLerp(ov);
   if (ov.activeJobId) activeJobToOverlay.delete(ov.activeJobId);
   if (ov.leaveTimer !== null) window.clearTimeout(ov.leaveTimer);
   if (ov.dismissTimer !== null) window.clearTimeout(ov.dismissTimer);
@@ -961,9 +1077,10 @@ function repositionVisibleOverlays(): void {
       continue;
     }
 
-    if (ov.menuOpen && ov.lastUrl) {
-      const currentUrl = resolveVideoTarget(video).url;
-      if (currentUrl !== ov.lastUrl) {
+    if (ov.menuOpen && ov.lastTargetKey) {
+      const t = resolveVideoTarget(video);
+      const curKey = `${t.url}#${t.mediaId ?? ""}:${t.playlistIndex ?? ""}`;
+      if (curKey !== ov.lastTargetKey) {
         closeMenu(ov);
       }
     }
@@ -978,7 +1095,6 @@ function repositionVisibleOverlays(): void {
       ov.shown = true;
     }
 
-    // Anchor strictly to the top-right edge of the video so leftward morphs NEVER shift right!
     const rightX = Math.round(Math.max(48, Math.min(vw - 12, rect.right - 12)));
     const topY = Math.round(Math.max(10, Math.min(vh - 44, rect.top + 12)));
 

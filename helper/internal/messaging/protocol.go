@@ -21,17 +21,19 @@ type CookieEntry struct {
 
 // Request is an incoming message from the Chrome extension.
 type Request struct {
-	ID          string        `json:"id"`
-	Action      string        `json:"action"`
-	URL         string        `json:"url,omitempty"`
-	FormatID    string        `json:"formatId,omitempty"`
-	JobID       string        `json:"jobId,omitempty"`
-	Cookies     []CookieEntry `json:"cookies,omitempty"`
-	Referer     string        `json:"referer,omitempty"`
-	UserAgent   string        `json:"userAgent,omitempty"`
-	Path        string        `json:"path,omitempty"`
-	DownloadURL string        `json:"downloadUrl,omitempty"`
-	SHA256      string        `json:"sha256,omitempty"`
+	ID            string        `json:"id"`
+	Action        string        `json:"action"`
+	URL           string        `json:"url,omitempty"`
+	FormatID      string        `json:"formatId,omitempty"`
+	MediaID       string        `json:"mediaId,omitempty"`
+	PlaylistIndex int           `json:"playlistIndex,omitempty"`
+	JobID         string        `json:"jobId,omitempty"`
+	Cookies       []CookieEntry `json:"cookies,omitempty"`
+	Referer       string        `json:"referer,omitempty"`
+	UserAgent     string        `json:"userAgent,omitempty"`
+	Path          string        `json:"path,omitempty"`
+	DownloadURL   string        `json:"downloadUrl,omitempty"`
+	SHA256        string        `json:"sha256,omitempty"`
 }
 
 // Response is an outgoing message to the Chrome extension.
