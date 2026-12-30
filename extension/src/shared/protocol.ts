@@ -1,7 +1,8 @@
 export const NATIVE_HOST_NAME = "com.snatch.helper";
 
-// Replace with your real GitHub Releases / CDN manifest URL when publishing
-export const UPDATE_MANIFEST_URL = "https://example.com/snatch/latest.json";
+// GitHub Releases auto-update manifest for 1-click updates
+export const UPDATE_MANIFEST_URL =
+  "https://github.com/minhluuquang/snatch/releases/latest/download/latest.json";
 
 export const STORAGE_JOBS_KEY = "snatch_jobs";
 export const STORAGE_SETTINGS_KEY = "snatch_settings";

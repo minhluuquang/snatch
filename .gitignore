@@ -3,6 +3,9 @@ extension/node_modules/
 extension/dist/
 bin/
 release/
+setup/cmd/snatch-setup/payload/extension.zip
+setup/cmd/snatch-setup/payload/snatch-helper
+setup/cmd/snatch-setup/payload/snatch-helper.exe
 
 # Private signing key (NEVER commit)
 certs/*.pem

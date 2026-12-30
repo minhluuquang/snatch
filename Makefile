@@ -1,4 +1,4 @@
-.PHONY: all build-extension build-helper install-host test clean pack-release
+.PHONY: all build-extension build-helper build-dmg install-host test clean pack-release
 
 UNAME_S := $(shell uname -s)
 
@@ -17,6 +17,10 @@ else
 	cd helper && go build -trimpath -ldflags="-s -w" -o ../bin/snatch-helper ./cmd/snatch-helper
 endif
 
+build-dmg: build-extension
+	chmod +x scripts/build-macos-dmg.sh
+	./scripts/build-macos-dmg.sh
+
 install-host: build-helper
 	chmod +x scripts/install-native-host.sh
 	./scripts/install-native-host.sh
@@ -24,6 +28,7 @@ install-host: build-helper
 test:
 	cd extension && npm run typecheck
 	cd helper && go test ./...
+	cd setup && go test ./...
 
 pack-release: build-extension
 	mkdir -p release
@@ -32,3 +37,4 @@ pack-release: build-extension
 
 clean:
 	rm -rf extension/dist bin release
+	rm -f setup/cmd/snatch-setup/payload/extension.zip setup/cmd/snatch-setup/payload/snatch-helper setup/cmd/snatch-setup/payload/snatch-helper.exe

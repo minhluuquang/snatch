@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -14,7 +16,17 @@ import (
 	"github.com/snatch-app/snatch-helper/internal/ytdlp"
 )
 
-const helperVersion = "0.2.0"
+const helperVersion = "0.3.0"
+
+func writeConnectionBeacon() {
+	dir := ytdlp.SnatchDataDir()
+	_ = os.MkdirAll(dir, 0o755)
+	payload, _ := json.Marshal(map[string]interface{}{
+		"connectedAt":   time.Now().Unix(),
+		"helperVersion": helperVersion,
+	})
+	_ = os.WriteFile(filepath.Join(dir, "connected.json"), payload, 0o644)
+}
 
 type jobRegistry struct {
 	mu      sync.Mutex
@@ -50,8 +62,9 @@ func (j *jobRegistry) cancel(jobID string) bool {
 func main() {
 	ch := messaging.NewChannel(os.Stdin, os.Stdout)
 	runner := ytdlp.NewRunner()
-	extDir := os.Getenv("SNATCH_EXTENSION_DIR")
+	extDir := ytdlp.DefaultExtensionDir()
 	jobs := newJobRegistry()
+	writeConnectionBeacon()
 
 	for {
 		req, err := ch.Read()
@@ -74,6 +87,7 @@ func main() {
 func handleRequest(ch *messaging.Channel, runner *ytdlp.Runner, jobs *jobRegistry, extDir string, req *messaging.Request) {
 	switch req.Action {
 	case "ping":
+		writeConnectionBeacon()
 		_ = ch.Write(messaging.Response{
 			ID:            req.ID,
 			Event:         "result",

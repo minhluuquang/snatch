@@ -55,6 +55,41 @@ type Runner struct {
 	DownloadDir string
 }
 
+func SnatchDataDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		if u, uerr := user.Current(); uerr == nil {
+			home = u.HomeDir
+		}
+	}
+	if runtime.GOOS == "windows" {
+		if appData := os.Getenv("LOCALAPPDATA"); appData != "" {
+			return filepath.Join(appData, "Snatch")
+		}
+	}
+	return filepath.Join(home, ".snatch")
+}
+
+func DefaultExtensionDir() string {
+	if env := os.Getenv("SNATCH_EXTENSION_DIR"); env != "" {
+		return env
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		if u, uerr := user.Current(); uerr == nil {
+			home = u.HomeDir
+		}
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		return filepath.Join(home, "Library", "Application Support", "Snatch", "extension")
+	case "windows":
+		return filepath.Join(SnatchDataDir(), "extension")
+	default:
+		return filepath.Join(home, ".snatch", "extension")
+	}
+}
+
 func NewRunner() *Runner {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
@@ -67,9 +102,26 @@ func NewRunner() *Runner {
 		dlDir = filepath.Join(home, "Downloads", "Snatch")
 	}
 
+	binDir := filepath.Join(SnatchDataDir(), "bin")
+	ytName := "yt-dlp"
+	ffName := "ffmpeg"
+	if runtime.GOOS == "windows" {
+		ytName = "yt-dlp.exe"
+		ffName = "ffmpeg.exe"
+	}
+
 	return &Runner{
-		YtDlpPath:   findBinary("yt-dlp", []string{filepath.Join(home, ".local/bin/yt-dlp"), "/opt/homebrew/bin/yt-dlp", "/usr/local/bin/yt-dlp"}),
-		FFmpegPath:  findBinary("ffmpeg", []string{"/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"}),
+		YtDlpPath: findBinary(ytName, []string{
+			filepath.Join(binDir, ytName),
+			filepath.Join(home, ".local", "bin", ytName),
+			"/opt/homebrew/bin/yt-dlp",
+			"/usr/local/bin/yt-dlp",
+		}),
+		FFmpegPath: findBinary(ffName, []string{
+			filepath.Join(binDir, ffName),
+			"/opt/homebrew/bin/ffmpeg",
+			"/usr/local/bin/ffmpeg",
+		}),
 		DownloadDir: dlDir,
 	}
 }

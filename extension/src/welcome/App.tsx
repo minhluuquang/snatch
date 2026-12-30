@@ -1,110 +1,255 @@
 import { useEffect, useState } from "react";
-import type { HelperStatus } from "../shared/protocol";
+import {
+  DEFAULT_SETTINGS,
+  type DefaultQuality,
+  type ExtensionState,
+  type HelperStatus,
+  type UserSettings,
+} from "../shared/protocol";
+import "./styles.css";
+
+const QUALITY_OPTIONS: { value: DefaultQuality; label: string }[] = [
+  { value: "best", label: "Best" },
+  { value: "1080p", label: "1080p" },
+  { value: "720p", label: "720p" },
+  { value: "audio", label: "Audio" },
+];
+
+type DemoState = "idle" | "downloading" | "saved";
 
 export function App() {
   const [status, setStatus] = useState<HelperStatus | null>(null);
+  const [settings, setSettings] = useState<UserSettings>(DEFAULT_SETTINGS);
+  const [videoHover, setVideoHover] = useState(false);
+  const [pillHover, setPillHover] = useState(false);
+  const [demoState, setDemoState] = useState<DemoState>("idle");
+  const [demoPct, setDemoPct] = useState(0);
 
-  async function check() {
+  async function refresh() {
     const res = (await chrome.runtime.sendMessage({
-      type: "PING_HELPER",
-    })) as HelperStatus;
-    setStatus(res);
+      type: "GET_STATE",
+    })) as ExtensionState;
+    setStatus(res.helper);
+    if (res.settings) setSettings(res.settings);
   }
 
   useEffect(() => {
-    void check();
+    void refresh();
   }, []);
 
+  async function handleQuality(defaultQuality: DefaultQuality) {
+    setSettings({ defaultQuality });
+    await chrome.runtime.sendMessage({
+      type: "SET_SETTINGS",
+      settings: { defaultQuality },
+    });
+  }
+
+  function runSampleSnatch() {
+    if (demoState !== "idle") return;
+    setDemoState("downloading");
+    setDemoPct(0);
+
+    // Trigger a real download of the bundled 5-second sample MP4 via browser download
+    const sampleUrl = chrome.runtime.getURL("sample/demo.mp4");
+    const a = document.createElement("a");
+    a.href = sampleUrl;
+    a.download = "snatch-sample.mp4";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+
+    // Animate the morphing progress ring smoothly 0 -> 100 -> Saved
+    const start = performance.now();
+    const duration = 900;
+    const step = (now: number) => {
+      const t = Math.min(1, (now - start) / duration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      setDemoPct(Math.round(eased * 100));
+      if (t < 1) {
+        requestAnimationFrame(step);
+      } else {
+        setDemoState("saved");
+        setTimeout(() => {
+          setDemoState("idle");
+          setDemoPct(0);
+        }, 3800);
+      }
+    };
+    requestAnimationFrame(step);
+  }
+
+  const ringCirc = 2 * Math.PI * 6.5;
+  const ringOffset = ringCirc * (1 - demoPct / 100);
+  const pillVisible = videoHover || pillHover || demoState !== "idle";
+  const pillExpanded = demoState === "idle" && pillHover;
+
   return (
-    <main style={{ maxWidth: 520, margin: "80px auto", padding: "0 24px" }}>
-      <div style={{ display: "inline-flex", alignItems: "center", gap: 10, marginBottom: 18 }}>
-        <div
-          style={{
-            width: 34,
-            height: 34,
-            borderRadius: 10,
-            background: "#1e1c1a",
-            border: "1px solid rgba(245,243,239,0.12)",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            color: "#e59a54",
-          }}
+    <main className="page">
+      <div className="container">
+        <header className="top">
+          <div className="brand">
+            <div className="logo">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                <path
+                  d="M8 2.25v7.5m0 0L4.75 6.5M8 9.75l3.25-3.25M3 13h10"
+                  stroke="currentColor"
+                  strokeWidth="1.75"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </div>
+            <span className="brand-name">Snatch</span>
+          </div>
+
+          <div className={`status-chip ${status?.connected ? "ok" : "warn"}`}>
+            <span className="dot" />
+            <span>
+              {status === null
+                ? "Checking helper…"
+                : status.connected
+                  ? `Ready · yt-dlp ${status.ytdlpVersion ?? "ok"}`
+                  : "Helper offline"}
+            </span>
+          </div>
+        </header>
+
+        <section className="hero">
+          <h1>You're ready to grab any video.</h1>
+          <p>
+            Hover over the sample clip below to feel the Snatch pill — click{" "}
+            <strong>↓</strong> for an instant 1-click save, or try it live on YouTube &amp; X.
+          </p>
+        </section>
+
+        {/* Interactive 5-second Sample Video Card */}
+        <section
+          className="demo-card"
+          onMouseEnter={() => setVideoHover(true)}
+          onMouseLeave={() => setVideoHover(false)}
         >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-            <path
-              d="M8 2.25v7.5m0 0L4.75 6.5M8 9.75l3.25-3.25M3 13h10"
-              stroke="currentColor"
-              strokeWidth="1.7"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-        </div>
-        <span style={{ fontSize: 18, fontWeight: 600, letterSpacing: "-0.02em" }}>Snatch</span>
-      </div>
-
-      <h1 style={{ fontSize: 28, fontWeight: 600, letterSpacing: "-0.03em", margin: "0 0 10px" }}>
-        Ready to grab any video.
-      </h1>
-      <p style={{ color: "#a8a29e", lineHeight: 1.6, margin: 0, fontSize: 14 }}>
-        Hover over any video on YouTube or X to reveal the minimal Snatch pill. Click the arrow for
-        an instant 1-click download, or the chevron to pick a resolution.
-      </p>
-
-      <div
-        style={{
-          marginTop: 28,
-          padding: 16,
-          borderRadius: 12,
-          background: "#1e1c1a",
-          border: `1px solid ${
-            status?.connected ? "rgba(110, 231, 183, 0.28)" : "rgba(245, 243, 239, 0.1)"
-          }`,
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600, fontSize: 14 }}>
-          <span
-            style={{
-              width: 8,
-              height: 8,
-              borderRadius: "50%",
-              background: status === null ? "#a8a29e" : status.connected ? "#6ee7b7" : "#f87171",
-            }}
+          <video
+            className="demo-video"
+            src={chrome.runtime.getURL("sample/demo.mp4")}
+            autoPlay
+            loop
+            muted
+            playsInline
           />
-          <span>
-            {status === null
-              ? "Checking local helper…"
-              : status.connected
-                ? "Local helper connected"
-                : "Local helper not connected"}
-          </span>
-        </div>
+          <div className="demo-caption">
+            <span className="demo-badge">Try it now</span>
+            <span>Hover top-right &amp; click ↓</span>
+          </div>
 
-        <div style={{ fontSize: 12.5, color: "#a8a29e", marginTop: 8 }}>
-          {status?.connected
-            ? `Helper v${status.helperVersion} · yt-dlp ${status.ytdlpVersion ?? "missing"} · ffmpeg ${status.ffmpegFound ? "ready" : "missing"}`
-            : status?.error ?? "Run scripts/install-native-host.sh, then click Re-check."}
-        </div>
-
-        {!status?.connected && (
-          <button
-            onClick={check}
-            style={{
-              marginTop: 14,
-              padding: "7px 14px",
-              borderRadius: 8,
-              border: "1px solid rgba(229, 154, 84, 0.35)",
-              background: "rgba(229, 154, 84, 0.14)",
-              color: "#e59a54",
-              fontSize: 12.5,
-              fontWeight: 500,
-              cursor: "pointer",
-            }}
+          <div
+            className={`demo-pill-wrap ${pillVisible ? "visible" : ""}`}
+            onMouseEnter={() => setPillHover(true)}
+            onMouseLeave={() => setPillHover(false)}
           >
-            Re-check connection
-          </button>
-        )}
+            <div
+              className={`demo-pill ${pillExpanded ? "expanded" : ""} mode-${demoState}`}
+              style={{
+                width:
+                  demoState === "downloading"
+                    ? 86
+                    : demoState === "saved"
+                      ? 96
+                      : pillExpanded
+                        ? 64
+                        : 32,
+              }}
+            >
+              <div className={`demo-layer ${demoState === "idle" ? "active" : ""}`}>
+                <div className="demo-left">
+                  <span className="demo-chev">▾</span>
+                  <span className="demo-div" />
+                </div>
+                <button
+                  type="button"
+                  className="demo-btn"
+                  onClick={runSampleSnatch}
+                  title="Test 1-click download"
+                >
+                  <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                    <path
+                      d="M8 2.25v7.5m0 0L4.75 6.5M8 9.75l3.25-3.25M3 13h10"
+                      stroke="currentColor"
+                      strokeWidth="1.65"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </button>
+              </div>
+
+              <div className={`demo-layer ${demoState === "downloading" ? "active" : ""}`}>
+                <div className="demo-inner">
+                  <svg className="demo-ring" viewBox="0 0 16 16">
+                    <circle cx="8" cy="8" r="6.5" className="demo-track" />
+                    <circle
+                      cx="8"
+                      cy="8"
+                      r="6.5"
+                      className="demo-arc"
+                      strokeDasharray={ringCirc}
+                      strokeDashoffset={ringOffset}
+                    />
+                  </svg>
+                  <span>{demoPct}%</span>
+                </div>
+              </div>
+
+              <div className={`demo-layer ${demoState === "saved" ? "active" : ""}`}>
+                <div className="demo-inner">
+                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+                    <path
+                      d="M3.2 8.4l3.1 3.1 6.5-6.8"
+                      stroke="#6EE7B7"
+                      strokeWidth="1.9"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                  <span>Saved</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Preferences & Quick Launch */}
+        <section className="prefs-row">
+          <div className="pref-card">
+            <div className="pref-label">Default 1-click quality</div>
+            <div className="segmented">
+              {QUALITY_OPTIONS.map((opt) => (
+                <button
+                  key={opt.value}
+                  type="button"
+                  className={settings.defaultQuality === opt.value ? "seg active" : "seg"}
+                  onClick={() => void handleQuality(opt.value)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="links-row">
+            <a className="launch-link" href="https://www.youtube.com" target="_blank" rel="noreferrer">
+              Try on YouTube →
+            </a>
+            <a className="launch-link" href="https://x.com" target="_blank" rel="noreferrer">
+              Try on X →
+            </a>
+            {status && !status.connected && (
+              <button type="button" className="launch-link accent" onClick={() => void refresh()}>
+                Re-check helper
+              </button>
+            )}
+          </div>
+        </section>
       </div>
     </main>
   );
