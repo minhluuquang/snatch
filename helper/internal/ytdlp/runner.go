@@ -358,7 +358,8 @@ func (r *Runner) Download(ctx context.Context, targetURL, formatID, referer, use
 
 	// Normalize multi-stream (video + audio + merge) into a single monotonic 0..100% curve
 	isMultiStream := strings.Contains(formatID, "+")
-	streamIndex := 0
+	streamIndex := 1
+	sawDestination := false
 	lastStreamPct := -1.0
 	maxUnifiedPct := 0.0
 
@@ -392,7 +393,10 @@ func (r *Runner) Download(ctx context.Context, targetURL, formatID, referer, use
 			onProgress(ProgressUpdate{Status: "downloading", Title: resolvedTitle, Progress: clampMonotonic(1)})
 
 		case strings.HasPrefix(line, "[download] Destination:"):
-			streamIndex++
+			if sawDestination {
+				streamIndex++
+			}
+			sawDestination = true
 			lastStreamPct = -1.0
 
 		case strings.HasPrefix(line, "SNATCH|"):
@@ -403,7 +407,7 @@ func (r *Runner) Download(ctx context.Context, targetURL, formatID, referer, use
 				if err != nil {
 					continue
 				}
-				// Fallback detection if yt-dlp started a 2nd stream without printing Destination
+				// Detect transition from video stream (100%) to audio stream (0%)
 				if lastStreamPct >= 80 && rawPct < 20 {
 					streamIndex++
 					isMultiStream = true
