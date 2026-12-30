@@ -23,29 +23,38 @@ const (
 	ExtID    = "ceaiggihgebfgkjkjalhkjbdobmilbkp"
 )
 
+type InstalledBrowser struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	ExtensionsURL string `json:"extensionsUrl"`
+	ExePath       string `json:"exePath"`
+}
+
 type StepStatus struct {
-	ID      string `json:"id"`
-	Label   string `json:"label"`
-	State   string `json:"state"` // "pending" | "active" | "done" | "error"
-	Detail  string `json:"detail,omitempty"`
+	ID     string `json:"id"`
+	Label  string `json:"label"`
+	State  string `json:"state"` // "pending" | "active" | "done" | "error"
+	Detail string `json:"detail,omitempty"`
 }
 
 type InstallState struct {
-	Phase        string       `json:"phase"` // "installing" | "ready" | "connected" | "error"
-	Percent      int          `json:"percent"`
-	Steps        []StepStatus `json:"steps"`
-	ExtensionDir string       `json:"extensionDir"`
-	Browsers     []string     `json:"browsers"`
-	OS           string       `json:"os"`
-	Error        string       `json:"error,omitempty"`
+	Phase             string             `json:"phase"` // "existing" | "installing" | "pickBrowser" | "floatingGuide" | "connected" | "uninstalled" | "error"
+	Percent           int                `json:"percent"`
+	Steps             []StepStatus       `json:"steps"`
+	ExtensionDir      string             `json:"extensionDir"`
+	InstalledBrowsers []InstalledBrowser `json:"installedBrowsers"`
+	SelectedBrowser   *InstalledBrowser  `json:"selectedBrowser,omitempty"`
+	Browsers          []string           `json:"browsers"`
+	OS                string             `json:"os"`
+	Error             string             `json:"error,omitempty"`
 }
 
 type Engine struct {
-	mu           sync.RWMutex
-	state        InstallState
-	startedAt    int64
-	extZipBytes  []byte
-	helperBytes  []byte
+	mu          sync.RWMutex
+	state       InstallState
+	startedAt   int64
+	extZipBytes []byte
+	helperBytes []byte
 }
 
 func SnatchDataDir() string {
@@ -80,23 +89,50 @@ func DefaultExtensionDir() string {
 	}
 }
 
+func HelperBinaryPath() string {
+	name := "snatch-helper"
+	if runtime.GOOS == "windows" {
+		name = "snatch-helper.exe"
+	}
+	return filepath.Join(SnatchDataDir(), "bin", name)
+}
+
+func IsAlreadyInstalled() bool {
+	if _, err := os.Stat(filepath.Join(DefaultExtensionDir(), "manifest.json")); err != nil {
+		return false
+	}
+	if _, err := os.Stat(HelperBinaryPath()); err != nil {
+		return false
+	}
+	return true
+}
+
+func defaultSteps() []StepStatus {
+	return []StepStatus{
+		{ID: "ext", Label: "Unpack Snatch extension", State: "pending"},
+		{ID: "helper", Label: "Install local helper", State: "pending"},
+		{ID: "ytdlp", Label: "Set up yt-dlp engine", State: "pending"},
+		{ID: "ffmpeg", Label: "Set up ffmpeg merger", State: "pending"},
+		{ID: "browsers", Label: "Register browsers", State: "pending"},
+	}
+}
+
 func NewEngine(extZipBytes, helperBytes []byte) *Engine {
+	initialPhase := "installing"
+	if IsAlreadyInstalled() {
+		initialPhase = "existing"
+	}
 	return &Engine{
 		startedAt:   time.Now().Unix(),
 		extZipBytes: extZipBytes,
 		helperBytes: helperBytes,
 		state: InstallState{
-			Phase:        "installing",
-			Percent:      5,
-			ExtensionDir: DefaultExtensionDir(),
-			OS:           runtime.GOOS,
-			Steps: []StepStatus{
-				{ID: "ext", Label: "Unpacking Snatch extension", State: "pending"},
-				{ID: "helper", Label: "Installing local helper", State: "pending"},
-				{ID: "ytdlp", Label: "Setting up yt-dlp engine", State: "pending"},
-				{ID: "ffmpeg", Label: "Setting up ffmpeg merger", State: "pending"},
-				{ID: "browsers", Label: "Registering browsers", State: "pending"},
-			},
+			Phase:             initialPhase,
+			Percent:           5,
+			ExtensionDir:      DefaultExtensionDir(),
+			InstalledBrowsers: DetectInstalledBrowsers(),
+			OS:                runtime.GOOS,
+			Steps:             defaultSteps(),
 		},
 	}
 }
@@ -107,7 +143,55 @@ func (e *Engine) Snapshot() InstallState {
 	cp := e.state
 	cp.Steps = append([]StepStatus(nil), e.state.Steps...)
 	cp.Browsers = append([]string(nil), e.state.Browsers...)
+	cp.InstalledBrowsers = append([]InstalledBrowser(nil), e.state.InstalledBrowsers...)
+	if e.state.SelectedBrowser != nil {
+		b := *e.state.SelectedBrowser
+		cp.SelectedBrowser = &b
+	}
 	return cp
+}
+
+func (e *Engine) SetPhase(phase string) {
+	e.mu.Lock()
+	e.state.Phase = phase
+	if phase == "pickBrowser" {
+		e.state.InstalledBrowsers = DetectInstalledBrowsers()
+	}
+	e.mu.Unlock()
+}
+
+func (e *Engine) SelectBrowser(browserID string) (*InstalledBrowser, error) {
+	browsers := DetectInstalledBrowsers()
+	var chosen *InstalledBrowser
+	for i := range browsers {
+		if browsers[i].ID == browserID {
+			b := browsers[i]
+			chosen = &b
+			break
+		}
+	}
+	if chosen == nil {
+		return nil, errors.New("browser not found")
+	}
+
+	e.mu.Lock()
+	e.startedAt = time.Now().Unix()
+	e.state.SelectedBrowser = chosen
+	e.state.Phase = "floatingGuide"
+	e.mu.Unlock()
+
+	_ = CopyToClipboard(DefaultExtensionDir())
+	_ = ActivateBrowser(*chosen)
+	return chosen, nil
+}
+
+func (e *Engine) Uninstall() {
+	unregisterAllBrowsers(HostName)
+	_ = os.RemoveAll(DefaultExtensionDir())
+	_ = os.RemoveAll(SnatchDataDir())
+	e.mu.Lock()
+	e.state.Phase = "uninstalled"
+	e.mu.Unlock()
 }
 
 func (e *Engine) updateStep(id, state, detail string, pct int) {
@@ -151,15 +235,26 @@ func (e *Engine) CheckConnected() bool {
 	if err := json.Unmarshal(raw, &b); err != nil {
 		return false
 	}
-	if b.ConnectedAt >= e.startedAt {
-		e.mu.Lock()
-		if e.state.Phase == "ready" {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if b.ConnectedAt >= e.startedAt-1 {
+		if e.state.Phase == "floatingGuide" || e.state.Phase == "pickBrowser" {
 			e.state.Phase = "connected"
 		}
-		e.mu.Unlock()
 		return true
 	}
 	return false
+}
+
+func (e *Engine) StartInstallAsync() {
+	e.mu.Lock()
+	e.startedAt = time.Now().Unix()
+	e.state.Phase = "installing"
+	e.state.Percent = 5
+	e.state.Error = ""
+	e.state.Steps = defaultSteps()
+	e.mu.Unlock()
+	go e.Run()
 }
 
 func (e *Engine) Run() {
@@ -168,66 +263,61 @@ func (e *Engine) Run() {
 	_ = os.MkdirAll(binDir, 0o755)
 
 	// 1. Unpack extension
-	e.updateStep("ext", "active", "Extracting files…", 12)
+	e.updateStep("ext", "active", "Extracting…", 14)
 	if err := e.installExtension(extDir); err != nil {
 		e.fail("ext", err)
 		return
 	}
-	e.updateStep("ext", "done", "Installed", 25)
+	e.updateStep("ext", "done", "Installed", 28)
 
 	// 2. Install local helper binary
-	e.updateStep("helper", "active", "Writing binary…", 35)
-	helperName := "snatch-helper"
-	if runtime.GOOS == "windows" {
-		helperName = "snatch-helper.exe"
-	}
-	helperPath := filepath.Join(binDir, helperName)
+	e.updateStep("helper", "active", "Installing…", 38)
+	helperPath := HelperBinaryPath()
 	if err := e.installHelper(helperPath); err != nil {
 		e.fail("helper", err)
 		return
 	}
-	e.updateStep("helper", "done", "Installed", 45)
+	e.updateStep("helper", "done", "Installed", 48)
 
 	// 3. Bootstrap yt-dlp (reuses system/existing if present)
-	e.updateStep("ytdlp", "active", "Checking system…", 52)
+	e.updateStep("ytdlp", "active", "Checking…", 56)
 	ytDetail, err := ensureYtDlp(binDir)
 	if err != nil {
 		e.fail("ytdlp", err)
 		return
 	}
-	e.updateStep("ytdlp", "done", ytDetail, 70)
+	e.updateStep("ytdlp", "done", ytDetail, 72)
 
 	// 4. Bootstrap ffmpeg (reuses system/existing if present)
-	e.updateStep("ffmpeg", "active", "Checking system…", 76)
+	e.updateStep("ffmpeg", "active", "Checking…", 78)
 	ffDetail, err := ensureFFmpeg(binDir)
 	if err != nil {
-		// Non-fatal: warn gracefully, yt-dlp still works for single-stream formats
-		e.updateStep("ffmpeg", "done", "Skipped (optional)", 88)
+		e.updateStep("ffmpeg", "done", "Skipped", 88)
 	} else {
 		e.updateStep("ffmpeg", "done", ffDetail, 88)
 	}
 
 	// 5. Register all installed Chromium browsers
-	e.updateStep("browsers", "active", "Scanning installed browsers…", 92)
+	e.updateStep("browsers", "active", "Configuring…", 94)
 	browsers, err := registerAllBrowsers(HostName, ExtID, helperPath)
 	if err != nil {
 		e.fail("browsers", err)
 		return
 	}
-	e.updateStep("browsers", "done", fmt.Sprintf("%d browser(s)", len(browsers)), 100)
+	e.updateStep("browsers", "done", fmt.Sprintf("%d configured", len(browsers)), 100)
 
-	// Auto-copy extension folder path to clipboard so Step 2 is 1 paste away!
 	_ = CopyToClipboard(extDir)
 
 	e.mu.Lock()
 	e.state.Browsers = browsers
-	e.state.Phase = "ready"
+	e.state.InstalledBrowsers = DetectInstalledBrowsers()
+	e.state.Phase = "pickBrowser"
 	e.mu.Unlock()
 }
 
 func (e *Engine) installExtension(extDir string) error {
 	if len(e.extZipBytes) == 0 {
-		return errors.New("embedded extension bundle missing (build with make build-setup)")
+		return errors.New("embedded extension bundle missing")
 	}
 	zr, err := zip.NewReader(bytes.NewReader(e.extZipBytes), int64(len(e.extZipBytes)))
 	if err != nil {
@@ -273,7 +363,7 @@ func (e *Engine) installExtension(extDir string) error {
 
 func (e *Engine) installHelper(dstPath string) error {
 	if len(e.helperBytes) == 0 {
-		return errors.New("embedded snatch-helper binary missing (build with make build-setup)")
+		return errors.New("embedded snatch-helper binary missing")
 	}
 	_ = os.Remove(dstPath)
 	if err := os.WriteFile(dstPath, e.helperBytes, 0o755); err != nil {
@@ -339,7 +429,7 @@ func ensureYtDlp(binDir string) (string, error) {
 		"/opt/homebrew/bin/yt-dlp",
 		"/usr/local/bin/yt-dlp",
 	}); existing != "" {
-		return "Ready (existing)", nil
+		return "Ready", nil
 	}
 
 	dst := filepath.Join(binDir, name)
@@ -360,7 +450,7 @@ func ensureFFmpeg(binDir string) (string, error) {
 		"/opt/homebrew/bin/ffmpeg",
 		"/usr/local/bin/ffmpeg",
 	}); existing != "" {
-		return "Ready (existing)", nil
+		return "Ready", nil
 	}
 
 	var zipURL string
@@ -374,7 +464,7 @@ func ensureFFmpeg(binDir string) (string, error) {
 	case "windows":
 		zipURL = "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
 	default:
-		return "Install ffmpeg via package manager", nil
+		return "Optional", nil
 	}
 
 	tmpZip := filepath.Join(binDir, "ffmpeg.zip")
@@ -411,5 +501,5 @@ func ensureFFmpeg(binDir string) (string, error) {
 			return "Downloaded", nil
 		}
 	}
-	return "", errors.New("ffmpeg binary not found inside downloaded archive")
+	return "", errors.New("ffmpeg binary not found inside archive")
 }

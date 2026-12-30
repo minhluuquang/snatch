@@ -17,13 +17,61 @@ type browserTarget struct {
 	Force   bool
 }
 
-func registerAllBrowsers(hostName, extID, helperPath string) ([]string, error) {
-	home, _ := os.UserHomeDir()
+func DetectInstalledBrowsers() []InstalledBrowser {
+	if runtime.GOOS == "darwin" {
+		specs := []struct {
+			id, name, extURL string
+			paths            []string
+		}{
+			{"chrome", "Google Chrome", "chrome://extensions", []string{"/Applications/Google Chrome.app"}},
+			{"browseros", "BrowserOS", "chrome://extensions", []string{"/Applications/BrowserOS neo.app", "/Applications/BrowserOS.app"}},
+			{"brave", "Brave", "brave://extensions", []string{"/Applications/Brave Browser.app"}},
+			{"arc", "Arc", "arc://extensions", []string{"/Applications/Arc.app"}},
+			{"edge", "Microsoft Edge", "edge://extensions", []string{"/Applications/Microsoft Edge.app"}},
+			{"vivaldi", "Vivaldi", "vivaldi://extensions", []string{"/Applications/Vivaldi.app"}},
+		}
+		var out []InstalledBrowser
+		for _, s := range specs {
+			for _, p := range s.paths {
+				if _, err := os.Stat(p); err == nil {
+					out = append(out, InstalledBrowser{ID: s.id, Name: s.name, ExtensionsURL: s.extURL, ExePath: p})
+					break
+				}
+			}
+		}
+		return out
+	}
 
-	var targets []browserTarget
+	specs := []struct{ id, name, extURL, bin string }{
+		{"chrome", "Google Chrome", "chrome://extensions", "google-chrome"},
+		{"brave", "Brave", "brave://extensions", "brave-browser"},
+		{"edge", "Microsoft Edge", "edge://extensions", "microsoft-edge"},
+		{"chromium", "Chromium", "chrome://extensions", "chromium"},
+	}
+	var out []InstalledBrowser
+	for _, s := range specs {
+		if p, err := exec.LookPath(s.bin); err == nil {
+			out = append(out, InstalledBrowser{ID: s.id, Name: s.name, ExtensionsURL: s.extURL, ExePath: p})
+		}
+	}
+	return out
+}
+
+func ActivateBrowser(b InstalledBrowser) error {
+	if b.ExePath == "" {
+		return nil
+	}
+	if runtime.GOOS == "darwin" {
+		return exec.Command("open", "-a", b.ExePath).Start()
+	}
+	return exec.Command(b.ExePath).Start()
+}
+
+func unixTargets() []browserTarget {
+	home, _ := os.UserHomeDir()
 	if runtime.GOOS == "darwin" {
 		appSupport := filepath.Join(home, "Library", "Application Support")
-		targets = []browserTarget{
+		return []browserTarget{
 			{Name: "Chrome", BaseDir: filepath.Join(appSupport, "Google", "Chrome"), Force: true},
 			{Name: "BrowserOS", BaseDir: filepath.Join(appSupport, "BrowserClaw")},
 			{Name: "BrowserOS", BaseDir: filepath.Join(appSupport, "BrowserOS")},
@@ -34,17 +82,18 @@ func registerAllBrowsers(hostName, extID, helperPath string) ([]string, error) {
 			{Name: "Opera", BaseDir: filepath.Join(appSupport, "com.operasoftware.Opera")},
 			{Name: "Chromium", BaseDir: filepath.Join(appSupport, "Chromium")},
 		}
-	} else {
-		cfg := filepath.Join(home, ".config")
-		targets = []browserTarget{
-			{Name: "Chrome", BaseDir: filepath.Join(cfg, "google-chrome"), Force: true},
-			{Name: "Brave", BaseDir: filepath.Join(cfg, "BraveSoftware", "Brave-Browser")},
-			{Name: "Edge", BaseDir: filepath.Join(cfg, "microsoft-edge")},
-			{Name: "Vivaldi", BaseDir: filepath.Join(cfg, "vivaldi")},
-			{Name: "Chromium", BaseDir: filepath.Join(cfg, "chromium")},
-		}
 	}
+	cfg := filepath.Join(home, ".config")
+	return []browserTarget{
+		{Name: "Chrome", BaseDir: filepath.Join(cfg, "google-chrome"), Force: true},
+		{Name: "Brave", BaseDir: filepath.Join(cfg, "BraveSoftware", "Brave-Browser")},
+		{Name: "Edge", BaseDir: filepath.Join(cfg, "microsoft-edge")},
+		{Name: "Vivaldi", BaseDir: filepath.Join(cfg, "vivaldi")},
+		{Name: "Chromium", BaseDir: filepath.Join(cfg, "chromium")},
+	}
+}
 
+func registerAllBrowsers(hostName, extID, helperPath string) ([]string, error) {
 	manifest := map[string]interface{}{
 		"name":            hostName,
 		"description":     "Snatch local yt-dlp + extension updater helper",
@@ -60,7 +109,7 @@ func registerAllBrowsers(hostName, extID, helperPath string) ([]string, error) {
 	seen := make(map[string]bool)
 	var registered []string
 
-	for _, t := range targets {
+	for _, t := range unixTargets() {
 		if !t.Force {
 			if info, err := os.Stat(t.BaseDir); err != nil || !info.IsDir() {
 				continue
@@ -79,6 +128,12 @@ func registerAllBrowsers(hostName, extID, helperPath string) ([]string, error) {
 		}
 	}
 	return registered, nil
+}
+
+func unregisterAllBrowsers(hostName string) {
+	for _, t := range unixTargets() {
+		_ = os.Remove(filepath.Join(t.BaseDir, "NativeMessagingHosts", hostName+".json"))
+	}
 }
 
 func CopyToClipboard(text string) error {
@@ -106,29 +161,12 @@ func OpenFolder(path string) error {
 
 func LaunchAppWindow(url string) error {
 	if runtime.GOOS == "darwin" {
-		// Try launching a clean frameless --app window in an installed Chromium browser
-		browsers := []string{
-			"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-			"/Applications/BrowserOS neo.app/Contents/MacOS/BrowserOS neo",
-			"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-			"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-		}
-		for _, bin := range browsers {
-			if _, err := os.Stat(bin); err == nil {
-				cmd := exec.Command(bin, "--app="+url, "--window-size=540,680")
-				if err := cmd.Start(); err == nil {
-					return nil
-				}
-			}
-		}
 		return exec.Command("open", url).Start()
 	}
-	for _, bin := range []string{"google-chrome", "chromium", "brave-browser", "microsoft-edge"} {
-		if p, err := exec.LookPath(bin); err == nil {
-			cmd := exec.Command(p, "--app="+url, "--window-size=540,680")
-			if err := cmd.Start(); err == nil {
-				return nil
-			}
+	for _, b := range DetectInstalledBrowsers() {
+		cmd := exec.Command(b.ExePath, "--app="+url, "--window-size=480,520")
+		if err := cmd.Start(); err == nil {
+			return nil
 		}
 	}
 	return exec.Command("xdg-open", url).Start()

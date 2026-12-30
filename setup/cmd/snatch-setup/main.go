@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"runtime"
-	"time"
 
 	"github.com/snatch-app/snatch-setup/internal/installer"
 	"github.com/snatch-app/snatch-setup/internal/ui"
@@ -40,8 +39,10 @@ func main() {
 	engine := installer.NewEngine(extZip, helperBin)
 	token := randomToken()
 
-	// Start installation immediately in background so Step 1 finishes in seconds
-	go engine.Run()
+	// Fresh install starts immediately; existing install opens Smart Hub
+	if engine.Snapshot().Phase == "installing" {
+		go engine.Run()
+	}
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -50,9 +51,15 @@ func main() {
 	}
 
 	quitCh := make(chan struct{}, 1)
+	var host *nativeHost
 
 	checkAuth := func(r *http.Request) bool {
 		return r.Header.Get("X-Snatch-Token") == token || r.URL.Query().Get("token") == token
+	}
+
+	writeJSON := func(w http.ResponseWriter, v interface{}) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(v)
 	}
 
 	mux := http.NewServeMux()
@@ -65,16 +72,64 @@ func main() {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(engine.Snapshot())
+		writeJSON(w, engine.Snapshot())
+	})
+	mux.HandleFunc("/api/phase", func(w http.ResponseWriter, r *http.Request) {
+		if !checkAuth(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		var body struct{ Phase string `json:"phase"` }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.Phase != "" {
+			engine.SetPhase(body.Phase)
+		}
+		writeJSON(w, engine.Snapshot())
+	})
+	mux.HandleFunc("/api/install", func(w http.ResponseWriter, r *http.Request) {
+		if !checkAuth(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		engine.StartInstallAsync()
+		writeJSON(w, engine.Snapshot())
+	})
+	mux.HandleFunc("/api/uninstall", func(w http.ResponseWriter, r *http.Request) {
+		if !checkAuth(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		engine.Uninstall()
+		writeJSON(w, engine.Snapshot())
+	})
+	mux.HandleFunc("/api/select-browser", func(w http.ResponseWriter, r *http.Request) {
+		if !checkAuth(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		var body struct{ ID string `json:"id"` }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_, _ = engine.SelectBrowser(body.ID)
+		writeJSON(w, engine.Snapshot())
+	})
+	mux.HandleFunc("/api/window-mode", func(w http.ResponseWriter, r *http.Request) {
+		if !checkAuth(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		var body struct{ Mode string `json:"mode"` }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if host != nil && body.Mode != "" {
+			host.SetMode(body.Mode)
+		}
+		writeJSON(w, map[string]bool{"ok": true})
 	})
 	mux.HandleFunc("/api/connected", func(w http.ResponseWriter, r *http.Request) {
 		if !checkAuth(r) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]bool{"connected": engine.CheckConnected()})
+		writeJSON(w, map[string]bool{"connected": engine.CheckConnected()})
 	})
 	mux.HandleFunc("/api/copy-path", func(w http.ResponseWriter, r *http.Request) {
 		if !checkAuth(r) {
@@ -82,8 +137,19 @@ func main() {
 			return
 		}
 		_ = installer.CopyToClipboard(installer.DefaultExtensionDir())
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"ok":true}`))
+		writeJSON(w, map[string]bool{"ok": true})
+	})
+	mux.HandleFunc("/api/copy-text", func(w http.ResponseWriter, r *http.Request) {
+		if !checkAuth(r) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		var body struct{ Text string `json:"text"` }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.Text != "" {
+			_ = installer.CopyToClipboard(body.Text)
+		}
+		writeJSON(w, map[string]bool{"ok": true})
 	})
 	mux.HandleFunc("/api/open-folder", func(w http.ResponseWriter, r *http.Request) {
 		if !checkAuth(r) {
@@ -91,16 +157,14 @@ func main() {
 			return
 		}
 		_ = installer.OpenFolder(installer.DefaultExtensionDir())
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"ok":true}`))
+		writeJSON(w, map[string]bool{"ok": true})
 	})
 	mux.HandleFunc("/api/quit", func(w http.ResponseWriter, r *http.Request) {
 		if !checkAuth(r) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"ok":true}`))
+		writeJSON(w, map[string]bool{"ok": true})
 		select {
 		case quitCh <- struct{}{}:
 		default:
@@ -111,15 +175,6 @@ func main() {
 	go func() { _ = srv.Serve(ln) }()
 
 	wizardURL := fmt.Sprintf("http://%s/?token=%s", ln.Addr().String(), token)
-	if os.Getenv("SNATCH_SETUP_NO_BROWSER") == "" {
-		_ = installer.LaunchAppWindow(wizardURL)
-	} else {
-		fmt.Println("SNATCH_SETUP_URL=" + wizardURL)
-	}
-
-	select {
-	case <-quitCh:
-		time.Sleep(250 * time.Millisecond)
-	case <-time.After(15 * time.Minute):
-	}
+	host = startNativeUI(wizardURL, quitCh)
+	host.Run()
 }

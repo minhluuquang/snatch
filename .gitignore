@@ -7,6 +7,7 @@ release/
 setup/cmd/snatch-setup/payload/extension.zip
 setup/cmd/snatch-setup/payload/snatch-helper
 setup/cmd/snatch-setup/payload/snatch-helper.exe
+setup/cmd/snatch-setup/*.syso
 
 # Private signing key (NEVER commit)
 certs/*.pem

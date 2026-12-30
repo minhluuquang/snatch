@@ -8,36 +8,39 @@
       :root {
         --bg: #161514;
         --surface: #1e1c1a;
-        --hover: #262320;
+        --hover: #272421;
         --border: rgba(245, 243, 239, 0.09);
-        --border-strong: rgba(245, 243, 239, 0.16);
+        --border-strong: rgba(245, 243, 239, 0.17);
         --text: #f5f3ef;
         --muted: #a8a29e;
         --dim: #6b6560;
         --accent: #e59a54;
-        --accent-soft: rgba(229, 154, 84, 0.14);
+        --accent-soft: rgba(229, 154, 84, 0.15);
         --sage: #6ee7b7;
+        --sage-soft: rgba(110, 231, 183, 0.14);
         --coral: #f87171;
+        --coral-soft: rgba(248, 113, 113, 0.13);
       }
       * { box-sizing: border-box; }
       body {
         margin: 0;
         background: var(--bg);
         color: var(--text);
-        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", sans-serif;
+        font-family: "Segoe UI Variable", "Segoe UI", -apple-system, BlinkMacSystemFont, "Inter", sans-serif;
         -webkit-font-smoothing: antialiased;
-        min-height: 100vh;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        padding: 24px;
+        user-select: none;
+        overflow: hidden;
       }
-      .card {
-        width: 100%;
-        max-width: 480px;
+      .root {
+        min-height: 100vh;
+        padding: 20px 22px;
         display: flex;
         flex-direction: column;
-        gap: 20px;
+        gap: 16px;
+      }
+      .root.compact {
+        padding: 14px 16px;
+        gap: 12px;
       }
       .header {
         display: flex;
@@ -50,9 +53,9 @@
         gap: 10px;
       }
       .logo {
-        width: 34px;
-        height: 34px;
-        border-radius: 10px;
+        width: 32px;
+        height: 32px;
+        border-radius: 9px;
         background: var(--surface);
         border: 1px solid var(--border-strong);
         display: flex;
@@ -61,11 +64,11 @@
         color: var(--accent);
       }
       .brand-name {
-        font-size: 16px;
+        font-size: 15.5px;
         font-weight: 600;
         letter-spacing: -0.02em;
       }
-      .pill-tag {
+      .badge {
         font-size: 11px;
         font-weight: 500;
         color: var(--muted);
@@ -75,30 +78,30 @@
         border: 1px solid var(--border);
       }
       h1 {
-        margin: 0 0 6px;
-        font-size: 23px;
+        margin: 0 0 5px;
+        font-size: 21px;
         font-weight: 600;
-        letter-spacing: -0.03em;
+        letter-spacing: -0.025em;
       }
       .sub {
         margin: 0;
-        font-size: 13.5px;
-        line-height: 1.55;
+        font-size: 12.5px;
+        line-height: 1.5;
         color: var(--muted);
       }
       .panel {
         background: var(--surface);
         border: 1px solid var(--border);
-        border-radius: 14px;
+        border-radius: 13px;
         padding: 14px;
         display: flex;
         flex-direction: column;
-        gap: 10px;
+        gap: 11px;
       }
       .progress-track {
-        height: 3px;
+        height: 4px;
         border-radius: 999px;
-        background: rgba(245, 243, 239, 0.08);
+        background: var(--border);
         overflow: hidden;
       }
       .progress-fill {
@@ -112,7 +115,7 @@
         align-items: center;
         justify-content: space-between;
         gap: 10px;
-        font-size: 13px;
+        font-size: 12.5px;
       }
       .step-left {
         display: flex;
@@ -128,45 +131,113 @@
       }
       .dot.active {
         background: var(--accent);
-        box-shadow: 0 0 8px rgba(229, 154, 84, 0.6);
+        box-shadow: 0 0 8px rgba(229, 154, 84, 0.65);
       }
-      .dot.done {
-        background: var(--sage);
-      }
-      .dot.error {
-        background: var(--coral);
-      }
+      .dot.done { background: var(--sage); }
+      .dot.error { background: var(--coral); }
       .step-detail {
         font-size: 11.5px;
         color: var(--muted);
       }
-      .browser-chips {
+      .stack {
         display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
+        flex-direction: column;
+        gap: 8px;
       }
-      .chip {
+      .row-card {
+        width: 100%;
+        appearance: none;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 11px 12px;
+        border-radius: 11px;
+        background: var(--surface);
+        border: 1px solid var(--border);
+        color: var(--text);
+        text-align: left;
+        cursor: pointer;
+        transition: background 140ms ease, border-color 140ms ease;
+      }
+      .row-card:hover {
+        background: var(--hover);
+        border-color: var(--border-strong);
+      }
+      .row-icon {
+        width: 34px;
+        height: 34px;
+        border-radius: 9px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        font-size: 15px;
+        font-weight: 700;
+      }
+      .row-icon.accent { background: var(--accent-soft); color: var(--accent); }
+      .row-icon.sage { background: var(--sage-soft); color: var(--sage); }
+      .row-icon.coral { background: var(--coral-soft); color: var(--coral); }
+      .row-text { flex: 1; min-width: 0; }
+      .row-title { font-size: 13px; font-weight: 550; color: var(--text); }
+      .row-sub {
         font-size: 11.5px;
-        padding: 3px 9px;
+        color: var(--muted);
+        margin-top: 2px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .row-pill {
+        font-size: 11.5px;
+        font-weight: 500;
+        color: var(--muted);
+        padding: 4px 10px;
         border-radius: 999px;
         background: var(--bg);
-        border: 1px solid var(--border);
-        color: var(--muted);
       }
-      .guide-step {
-        display: flex;
-        gap: 11px;
-        align-items: flex-start;
-        font-size: 13px;
-        line-height: 1.5;
-      }
-      .num {
-        width: 21px;
-        height: 21px;
-        border-radius: 999px;
+      .row-card:hover .row-pill {
         background: var(--accent-soft);
         color: var(--accent);
-        font-size: 11.5px;
+      }
+      .guide-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .guide-title {
+        font-size: 13.5px;
+        font-weight: 600;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      .back-btn {
+        appearance: none;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--muted);
+        width: 24px;
+        height: 24px;
+        border-radius: 50%;
+        cursor: pointer;
+        font-size: 12px;
+      }
+      .back-btn:hover { background: var(--hover); color: var(--text); }
+      .guide-step {
+        display: flex;
+        gap: 9px;
+        align-items: flex-start;
+        font-size: 12.5px;
+        line-height: 1.45;
+      }
+      .num {
+        width: 20px;
+        height: 20px;
+        border-radius: 50%;
+        background: var(--accent-soft);
+        color: var(--accent);
+        font-size: 11px;
         font-weight: 600;
         display: inline-flex;
         align-items: center;
@@ -174,258 +245,368 @@
         flex-shrink: 0;
         margin-top: 1px;
       }
-      code, kbd {
-        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-        font-size: 11.5px;
-        padding: 1px 6px;
+      .url-chip {
+        appearance: none;
+        font-family: Consolas, ui-monospace, monospace;
+        font-size: 11px;
+        padding: 2px 6px;
         border-radius: 5px;
+        background: var(--bg);
+        border: 1px solid var(--border-strong);
+        color: var(--accent);
+        cursor: pointer;
+      }
+      .url-chip.copied { color: var(--sage); }
+      kbd {
+        font-family: Consolas, ui-monospace, monospace;
+        font-size: 11px;
+        padding: 1px 5px;
+        border-radius: 4px;
         background: var(--bg);
         border: 1px solid var(--border-strong);
         color: var(--text);
       }
-      .path-box {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        padding: 8px 10px;
-        border-radius: 9px;
-        background: var(--bg);
-        border: 1px solid var(--border);
-      }
-      .path-text {
-        flex: 1;
-        min-width: 0;
-        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-        font-size: 11.5px;
-        color: var(--muted);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      .actions {
-        display: flex;
-        gap: 8px;
-      }
+      .actions { display: flex; gap: 8px; }
       .btn {
+        flex: 1;
         appearance: none;
         border-radius: 9px;
-        padding: 9px 14px;
+        padding: 8px 12px;
         font-size: 12.5px;
-        font-weight: 550;
+        font-weight: 600;
         cursor: pointer;
         border: 1px solid var(--border-strong);
         background: var(--surface);
         color: var(--text);
-        transition: background 140ms ease, border-color 140ms ease;
+        transition: background 120ms ease, transform 100ms ease;
       }
       .btn:hover { background: var(--hover); }
+      .btn:active { transform: scale(0.97); }
       .btn.primary {
-        flex: 1;
         background: var(--accent-soft);
         border-color: rgba(229, 154, 84, 0.4);
         color: var(--accent);
       }
-      .btn.primary:hover { background: rgba(229, 154, 84, 0.24); }
+      .btn.primary:hover { background: rgba(229, 154, 84, 0.25); }
       .btn.sage {
-        width: 100%;
-        background: rgba(110, 231, 183, 0.14);
-        border-color: rgba(110, 231, 183, 0.36);
+        background: var(--sage-soft);
+        border-color: rgba(110, 231, 183, 0.4);
         color: var(--sage);
       }
       .waiting {
         display: flex;
         align-items: center;
-        gap: 8px;
-        font-size: 12px;
-        color: var(--muted);
         justify-content: center;
+        gap: 7px;
+        font-size: 11.5px;
+        color: var(--muted);
       }
       .pulse {
         width: 7px;
         height: 7px;
         border-radius: 50%;
         background: var(--accent);
-        animation: pulse 1.6s ease-in-out infinite;
+        animation: pulse 1.3s ease-in-out infinite;
       }
       @keyframes pulse {
-        0%, 100% { opacity: 0.35; transform: scale(0.9); }
+        0%, 100% { opacity: 0.35; transform: scale(0.85); }
         50% { opacity: 1; transform: scale(1.15); }
       }
-      .hidden { display: none; }
-      .connected-box {
-        text-align: center;
-        padding: 24px 16px;
+      .center-view {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
         align-items: center;
+        justify-content: center;
+        text-align: center;
+        gap: 12px;
+        padding: 12px;
       }
       .check-circle {
-        width: 44px;
-        height: 44px;
+        width: 48px;
+        height: 48px;
         border-radius: 50%;
-        background: rgba(110, 231, 183, 0.14);
-        border: 1px solid rgba(110, 231, 183, 0.36);
+        background: var(--sage-soft);
+        border: 1px solid rgba(110, 231, 183, 0.4);
         display: flex;
         align-items: center;
         justify-content: center;
-        margin-bottom: 4px;
       }
-      .err-banner {
+      .err-box {
         padding: 10px 12px;
-        border-radius: 10px;
-        background: rgba(248, 113, 113, 0.12);
-        border: 1px solid rgba(248, 113, 113, 0.3);
+        border-radius: 9px;
+        background: var(--coral-soft);
         color: #fecaca;
-        font-size: 12.5px;
+        font-size: 12px;
+        max-width: 100%;
+        word-break: break-word;
       }
+      .hidden { display: none !important; }
     </style>
   </head>
   <body>
-    <main class="card">
-      <header class="header">
-        <div class="brand">
-          <div class="logo">
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-              <path d="M8 2.25v7.5m0 0L4.75 6.5M8 9.75l3.25-3.25M3 13h10" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
+    <main class="root" id="root">
+      <!-- Smart Existing Hub -->
+      <section id="view-existing" class="hidden">
+        <div class="header">
+          <div class="brand">
+            <div class="logo">↓</div>
+            <span class="brand-name">Snatch</span>
           </div>
-          <span class="brand-name">Snatch Setup</span>
+          <span class="badge">Installed</span>
         </div>
-        <span class="pill-tag" id="phase-tag">Installing</span>
-      </header>
-
-      <!-- Phase 1: Automatic Installation -->
-      <section id="view-installing">
-        <h1>Setting up Snatch…</h1>
-        <p class="sub">Installing the local video engine and configuring your browsers.</p>
-        <div class="panel" style="margin-top: 16px;">
-          <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
-          <div id="steps-list"></div>
+        <div style="margin-top: 14px;">
+          <h1>Snatch is already installed</h1>
+          <p class="sub">Add Snatch to another browser, refresh your local engine, or remove it cleanly.</p>
         </div>
-        <div id="err-box" class="err-banner hidden" style="margin-top: 12px;"></div>
+        <div class="stack" style="margin-top: 14px;">
+          <button class="row-card" id="hub-add">
+            <div class="row-icon accent">+</div>
+            <div class="row-text">
+              <div class="row-title">Add to a browser</div>
+              <div class="row-sub">Floating 3-step guide for Chrome, Edge, Brave &amp; more</div>
+            </div>
+            <span style="color: var(--dim);">›</span>
+          </button>
+          <button class="row-card" id="hub-repair">
+            <div class="row-icon sage">↻</div>
+            <div class="row-text">
+              <div class="row-title">Repair or update engine</div>
+              <div class="row-sub">Reinstall extension, helper &amp; browser bridges</div>
+            </div>
+            <span style="color: var(--dim);">›</span>
+          </button>
+          <button class="row-card" id="hub-uninstall">
+            <div class="row-icon coral">×</div>
+            <div class="row-text">
+              <div class="row-title">Uninstall Snatch</div>
+              <div class="row-sub">Remove local helper, extension &amp; browser configs</div>
+            </div>
+            <span style="color: var(--dim);">›</span>
+          </button>
+        </div>
       </section>
 
-      <!-- Phase 2: One-Time 30s Browser Add -->
-      <section id="view-ready" class="hidden">
-        <h1>Add Snatch to your browser</h1>
-        <p class="sub">One-time 30-second step. After this, Snatch updates itself with 1 click.</p>
-
-        <div class="browser-chips" id="browser-chips" style="margin-top: 12px;"></div>
-
+      <!-- Installing View -->
+      <section id="view-installing" class="hidden">
+        <div class="header">
+          <div class="brand">
+            <div class="logo">↓</div>
+            <span class="brand-name">Snatch</span>
+          </div>
+          <span class="badge">Setting up</span>
+        </div>
+        <div style="margin-top: 14px;">
+          <h1>Installing Snatch…</h1>
+          <p class="sub">Preparing the local video engine and configuring your browsers.</p>
+        </div>
         <div class="panel" style="margin-top: 14px;">
+          <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+          <div id="steps-list" class="stack" style="gap: 10px;"></div>
+        </div>
+      </section>
+
+      <!-- Browser Picker -->
+      <section id="view-pickBrowser" class="hidden">
+        <div class="header">
+          <div class="brand">
+            <div class="logo">↓</div>
+            <span class="brand-name">Snatch</span>
+          </div>
+          <span class="badge">Step 2 of 2</span>
+        </div>
+        <div style="margin-top: 14px;">
+          <h1>Choose your browser</h1>
+          <p class="sub">We'll float a tiny 3-step guide in the corner while you add Snatch.</p>
+        </div>
+        <div id="browser-list" class="stack" style="margin-top: 14px;"></div>
+      </section>
+
+      <!-- Floating Always-On-Top Corner Guide -->
+      <section id="view-floatingGuide" class="hidden">
+        <div class="guide-head">
+          <div class="guide-title" id="guide-browser-title">Add to Browser</div>
+          <button class="back-btn" id="guide-back" title="Pick another browser">←</button>
+        </div>
+        <div class="panel" style="margin-top: 10px;">
           <div class="guide-step">
             <span class="num">1</span>
-            <div>Open <code>chrome://extensions</code> in your browser and turn on <strong>Developer mode</strong> (top-right).</div>
+            <div>
+              Open <button class="url-chip" id="guide-url-chip" title="Click to copy">chrome://extensions</button>
+              <div style="font-size: 11.5px; color: var(--muted); margin-top: 2px;">Turn on <strong>Developer mode</strong> (top-right)</div>
+            </div>
           </div>
           <div class="guide-step">
             <span class="num">2</span>
-            <div>Click <strong>Load unpacked</strong> in the top-left corner.</div>
+            <div>Click <strong>Load unpacked</strong> (top-left)</div>
           </div>
           <div class="guide-step">
             <span class="num">3</span>
-            <div id="paste-hint">Press <kbd>⌘⇧G</kbd>, paste the path (already copied!), and click <strong>Select</strong>.</div>
-          </div>
-
-          <div class="path-box" style="margin-top: 4px;">
-            <span class="path-text" id="ext-path"></span>
-          </div>
-
-          <div class="actions">
-            <button class="btn primary" id="copy-btn" type="button">Copy extension path</button>
-            <button class="btn" id="open-btn" type="button">Open folder</button>
+            <div>
+              <span id="guide-paste-keys">Press <kbd>Ctrl+V</kbd> → <strong>Select Folder</strong></span>
+              <div style="font-size: 11.5px; color: var(--muted); margin-top: 2px;">Folder path is already on your clipboard</div>
+            </div>
           </div>
         </div>
-
-        <div class="waiting" style="margin-top: 14px;">
+        <div class="actions" style="margin-top: 10px;">
+          <button class="btn primary" id="copy-btn">Copy Path</button>
+          <button class="btn" id="open-btn">Open Folder</button>
+        </div>
+        <div class="waiting" style="margin-top: 10px;">
           <span class="pulse"></span>
-          <span>Waiting for Snatch to connect…</span>
+          <span>Listening for Snatch connection…</span>
         </div>
       </section>
 
-      <!-- Phase 3: Live Connected -->
-      <section id="view-connected" class="hidden">
-        <div class="panel connected-box">
-          <div class="check-circle">
-            <svg width="20" height="20" viewBox="0 0 16 16" fill="none">
-              <path d="M3.2 8.4l3.1 3.1 6.5-6.8" stroke="#6EE7B7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-          </div>
-          <h1 style="margin: 4px 0;">You're all set!</h1>
-          <p class="sub">Snatch is connected to your browser. Hover any video on YouTube or X to grab it in 1 click.</p>
-          <button class="btn sage" id="done-btn" type="button" style="margin-top: 12px;">Close Setup</button>
+      <!-- Connected -->
+      <section id="view-connected" class="center-view hidden">
+        <div class="check-circle">
+          <svg width="20" height="20" viewBox="0 0 16 16" fill="none">
+            <path d="M3.2 8.4l3.1 3.1 6.5-6.8" stroke="#6EE7B7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </div>
+        <h1 style="margin: 0;">Connected!</h1>
+        <p class="sub">Snatch is live in your browser. Hover any video on YouTube or X to grab it in 1 click.</p>
+        <button class="btn sage" id="done-btn" style="flex: 0; width: 100%; margin-top: 4px;">Done</button>
+      </section>
+
+      <!-- Uninstalled -->
+      <section id="view-uninstalled" class="center-view hidden">
+        <h1 style="margin: 0;">Snatch uninstalled</h1>
+        <p class="sub">Local helper, extension files, and browser registrations have been removed.</p>
+        <button class="btn" id="uninstalled-close" style="flex: 0; width: 140px; margin-top: 6px;">Close</button>
+      </section>
+
+      <!-- Error -->
+      <section id="view-error" class="center-view hidden">
+        <h1 style="margin: 0;">Setup couldn't finish</h1>
+        <div class="err-box" id="err-msg"></div>
+        <div class="actions" style="width: 100%;">
+          <button class="btn primary" id="retry-btn">Try Again</button>
+          <button class="btn" id="err-close">Close</button>
         </div>
       </section>
     </main>
 
     <script>
       const TOKEN = new URLSearchParams(location.search).get("token") || "";
-      const api = (path, opts = {}) =>
+      const api = (path, body) =>
         fetch(path, {
-          ...opts,
-          headers: { "X-Snatch-Token": TOKEN, ...(opts.headers || {}) },
+          method: body !== undefined ? "POST" : "GET",
+          headers: {
+            "X-Snatch-Token": TOKEN,
+            ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+          },
+          body: body !== undefined ? JSON.stringify(body) : undefined,
         }).then((r) => r.json());
 
       const $ = (id) => document.getElementById(id);
+      const VIEWS = ["existing", "installing", "pickBrowser", "floatingGuide", "connected", "uninstalled", "error"];
+      let lastPhase = "";
+      let currentExtUrl = "chrome://extensions";
 
-      $("copy-btn").addEventListener("click", async () => {
-        await api("/api/copy-path", { method: "POST" });
-        $("copy-btn").textContent = "Copied ✓";
-        setTimeout(() => ($("copy-btn").textContent = "Copy extension path"), 1800);
-      });
+      const BROWSER_COLORS = {
+        chrome: "#4285F4",
+        edge: "#0078D7",
+        brave: "#FB542B",
+        vivaldi: "#EF3939",
+        opera: "#FA1E4E",
+        arc: "#E59A54",
+        browseros: "#6366F1",
+        chromium: "#60A5FA",
+      };
 
-      $("open-btn").addEventListener("click", async () => {
-        await api("/api/open-folder", { method: "POST" });
-      });
+      function showView(phase) {
+        for (const v of VIEWS) {
+          $("view-" + v).classList.toggle("hidden", v !== phase);
+        }
+        $("root").classList.toggle("compact", phase === "floatingGuide" || phase === "connected");
+        if (phase !== lastPhase) {
+          lastPhase = phase;
+          const mode = phase === "floatingGuide" ? "floating" : phase === "connected" ? "connected" : "center";
+          api("/api/window-mode", { mode }).catch(() => {});
+        }
+      }
 
-      $("done-btn").addEventListener("click", async () => {
-        await api("/api/quit", { method: "POST" });
-        window.close();
-      });
+      $("hub-add").onclick = () => api("/api/phase", { phase: "pickBrowser" }).then(render);
+      $("hub-repair").onclick = () => api("/api/install", {}).then(render);
+      $("hub-uninstall").onclick = () => api("/api/uninstall", {}).then(render);
+      $("guide-back").onclick = () => api("/api/phase", { phase: "pickBrowser" }).then(render);
+      $("retry-btn").onclick = () => api("/api/install", {}).then(render);
+      $("done-btn").onclick = () => api("/api/quit", {});
+      $("uninstalled-close").onclick = () => api("/api/quit", {});
+      $("err-close").onclick = () => api("/api/quit", {});
 
-      window.addEventListener("beforeunload", () => {
-        navigator.sendBeacon("/api/quit?token=" + encodeURIComponent(TOKEN));
-      });
+      $("copy-btn").onclick = async () => {
+        await api("/api/copy-path", {});
+        $("copy-btn").textContent = "Path Copied ✓";
+        setTimeout(() => ($("copy-btn").textContent = "Copy Path"), 1800);
+      };
+      $("open-btn").onclick = () => api("/api/open-folder", {});
+      $("guide-url-chip").onclick = async () => {
+        await api("/api/copy-text", { text: currentExtUrl });
+        $("guide-url-chip").textContent = "Copied ✓";
+        $("guide-url-chip").classList.add("copied");
+        setTimeout(() => {
+          $("guide-url-chip").textContent = currentExtUrl;
+          $("guide-url-chip").classList.remove("copied");
+        }, 1600);
+      };
 
       function render(s) {
-        $("progress-fill").style.width = Math.max(6, s.percent) + "%";
-        $("steps-list").innerHTML = (s.steps || [])
-          .map(
-            (st) => `
-            <div class="step-row">
-              <div class="step-left">
-                <span class="dot ${st.state}"></span>
-                <span>${st.label}</span>
-              </div>
-              <span class="step-detail">${st.detail || ""}</span>
-            </div>`
-          )
-          .join("");
+        showView(s.phase);
 
-        if (s.phase === "error") {
-          $("phase-tag").textContent = "Error";
-          $("err-box").textContent = s.error || "Installation failed";
-          $("err-box").classList.remove("hidden");
-          return;
-        }
-
-        if (s.phase === "ready") {
-          $("phase-tag").textContent = "Step 2 of 2";
-          $("view-installing").classList.add("hidden");
-          $("view-ready").classList.remove("hidden");
-          $("ext-path").textContent = s.extensionDir;
-          $("ext-path").title = s.extensionDir;
-          if (s.os === "windows") {
-            $("paste-hint").innerHTML =
-              'Click the folder address bar, press <kbd>Ctrl+V</kbd> (already copied!), and click <strong>Select Folder</strong>.';
-          }
-          $("browser-chips").innerHTML = (s.browsers || [])
-            .map((b) => `<span class="chip">✓ ${b}</span>`)
+        if (s.phase === "installing") {
+          $("progress-fill").style.width = Math.max(6, s.percent) + "%";
+          $("steps-list").innerHTML = (s.steps || [])
+            .map(
+              (st) => `
+              <div class="step-row">
+                <div class="step-left"><span class="dot ${st.state}"></span><span>${st.label}</span></div>
+                <span class="step-detail">${st.detail || ""}</span>
+              </div>`
+            )
             .join("");
         }
 
-        if (s.phase === "connected") {
-          $("phase-tag").textContent = "Connected";
-          $("view-installing").classList.add("hidden");
-          $("view-ready").classList.add("hidden");
-          $("view-connected").classList.remove("hidden");
+        if (s.phase === "pickBrowser") {
+          const list = s.installedBrowsers || [];
+          if (list.length === 0) {
+            $("browser-list").innerHTML = `<div class="panel"><div class="sub">No Chromium browser detected. Click below to open the extension folder.</div><button class="btn primary" onclick="api('/api/open-folder',{})">Open Extension Folder</button></div>`;
+          } else {
+            $("browser-list").innerHTML = list
+              .map((b) => {
+                const col = BROWSER_COLORS[b.id] || "#E59A54";
+                return `
+                  <button class="row-card" data-bid="${b.id}">
+                    <div class="row-icon" style="background:${col}22;color:${col};">${b.name[0]}</div>
+                    <div class="row-text">
+                      <div class="row-title">${b.name}</div>
+                      <div class="row-sub" style="font-family:Consolas,monospace;">${b.extensionsUrl}</div>
+                    </div>
+                    <span class="row-pill">Add</span>
+                  </button>`;
+              })
+              .join("");
+            $("browser-list").querySelectorAll("[data-bid]").forEach((btn) => {
+              btn.onclick = () => api("/api/select-browser", { id: btn.dataset.bid }).then(render);
+            });
+          }
+        }
+
+        if (s.phase === "floatingGuide" && s.selectedBrowser) {
+          currentExtUrl = s.selectedBrowser.extensionsUrl || "chrome://extensions";
+          $("guide-browser-title").textContent = "Add to " + s.selectedBrowser.name;
+          $("guide-url-chip").textContent = currentExtUrl;
+          if (s.os === "darwin") {
+            $("guide-paste-keys").innerHTML = 'Press <kbd>⌘⇧G</kbd> → <kbd>⌘V</kbd> → <strong>Select</strong>';
+          } else {
+            $("guide-paste-keys").innerHTML = 'Paste <kbd>Ctrl+V</kbd> in address bar → <strong>Select Folder</strong>';
+          }
+        }
+
+        if (s.phase === "error") {
+          $("err-msg").textContent = s.error || "Unknown error";
         }
       }
 
@@ -433,22 +614,20 @@
         try {
           const s = await api("/api/state");
           render(s);
-          if (s.phase === "ready") {
+          if (s.phase === "floatingGuide") {
             const c = await api("/api/connected");
             if (c.connected) {
-              const s2 = await api("/api/state");
-              render(s2);
+              render(await api("/api/state"));
               return;
             }
           }
-          if (s.phase !== "connected" && s.phase !== "error") {
-            setTimeout(poll, s.phase === "installing" ? 350 : 900);
+          if (s.phase !== "connected" && s.phase !== "uninstalled") {
+            setTimeout(poll, s.phase === "installing" ? 300 : 750);
           }
         } catch {
           setTimeout(poll, 1000);
         }
       }
-
       poll();
     </script>
   </body>
