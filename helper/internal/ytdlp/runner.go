@@ -7,10 +7,14 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/snatch-app/snatch-helper/internal/messaging"
 )
 
 type VideoFormat struct {
@@ -47,10 +51,15 @@ type Runner struct {
 }
 
 func NewRunner() *Runner {
-	home, _ := os.UserHomeDir()
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		if u, uerr := user.Current(); uerr == nil {
+			home = u.HomeDir
+		}
+	}
 	dlDir := os.Getenv("SNATCH_DOWNLOAD_DIR")
 	if dlDir == "" {
-		dlDir = filepath.Join(home, "Downloads")
+		dlDir = filepath.Join(home, "Downloads", "Snatch")
 	}
 
 	return &Runner{
@@ -70,6 +79,55 @@ func findBinary(name string, fallbacks []string) string {
 		}
 	}
 	return ""
+}
+
+func writeTempCookieJar(cookies []messaging.CookieEntry) (string, func()) {
+	if len(cookies) == 0 {
+		return "", func() {}
+	}
+	f, err := os.CreateTemp("", "snatch-cookies-*.txt")
+	if err != nil {
+		return "", func() {}
+	}
+	_ = f.Chmod(0o600)
+	path := f.Name()
+	cleanup := func() { _ = os.Remove(path) }
+
+	var sb strings.Builder
+	sb.WriteString("# Netscape HTTP Cookie File\n")
+	for _, c := range cookies {
+		if c.Domain == "" || c.Name == "" {
+			continue
+		}
+		includeSub := "FALSE"
+		if strings.HasPrefix(c.Domain, ".") {
+			includeSub = "TRUE"
+		}
+		secure := "FALSE"
+		if c.Secure {
+			secure = "TRUE"
+		}
+		exp := int64(c.ExpirationDate)
+		if exp < 0 {
+			exp = 0
+		}
+		p := c.Path
+		if p == "" {
+			p = "/"
+		}
+		fmt.Fprintf(&sb, "%s\t%s\t%s\t%s\t%d\t%s\t%s\n",
+			c.Domain, includeSub, p, secure, exp, c.Name, c.Value)
+	}
+	if _, err := f.WriteString(sb.String()); err != nil {
+		f.Close()
+		cleanup()
+		return "", func() {}
+	}
+	if err := f.Close(); err != nil {
+		cleanup()
+		return "", func() {}
+	}
+	return path, cleanup
 }
 
 func (r *Runner) Version() string {
@@ -94,17 +152,46 @@ func (r *Runner) SelfUpdate() (string, error) {
 	return r.Version(), nil
 }
 
-func (r *Runner) Probe(targetURL, referer, cookies string) (*ProbeResult, error) {
+type rawFormat struct {
+	FormatID       string  `json:"format_id"`
+	Ext            string  `json:"ext"`
+	Height         int     `json:"height"`
+	Resolution     string  `json:"resolution"`
+	VCodec         string  `json:"vcodec"`
+	ACodec         string  `json:"acodec"`
+	Protocol       string  `json:"protocol"`
+	Filesize       int64   `json:"filesize"`
+	FilesizeApprox int64   `json:"filesize_approx"`
+	TBR            float64 `json:"tbr"`
+	FPS            float64 `json:"fps"`
+}
+
+type rawInfo struct {
+	Title      string      `json:"title"`
+	WebpageURL string      `json:"webpage_url"`
+	Thumbnail  string      `json:"thumbnail"`
+	Duration   float64     `json:"duration"`
+	Formats    []rawFormat `json:"formats"`
+	Entries    []rawInfo   `json:"entries"`
+}
+
+func (r *Runner) Probe(targetURL, referer, userAgent string, cookies []messaging.CookieEntry) (*ProbeResult, error) {
 	if r.YtDlpPath == "" {
 		return nil, errors.New("yt-dlp binary not found")
 	}
+
+	cookieFile, cleanup := writeTempCookieJar(cookies)
+	defer cleanup()
 
 	args := []string{"--dump-single-json", "--no-warnings", "--no-playlist", "--skip-download"}
 	if referer != "" {
 		args = append(args, "--referer", referer)
 	}
-	if cookies != "" {
-		args = append(args, "--add-header", "Cookie: "+cookies)
+	if userAgent != "" {
+		args = append(args, "--user-agent", userAgent)
+	}
+	if cookieFile != "" {
+		args = append(args, "--cookies", cookieFile)
 	}
 	args = append(args, targetURL)
 
@@ -117,47 +204,61 @@ func (r *Runner) Probe(targetURL, referer, cookies string) (*ProbeResult, error)
 		return nil, err
 	}
 
-	var raw struct {
-		Title      string  `json:"title"`
-		WebpageURL string  `json:"webpage_url"`
-		Thumbnail  string  `json:"thumbnail"`
-		Duration   float64 `json:"duration"`
-		Formats    []struct {
-			FormatID       string  `json:"format_id"`
-			Ext            string  `json:"ext"`
-			Height         int     `json:"height"`
-			Resolution     string  `json:"resolution"`
-			VCodec         string  `json:"vcodec"`
-			ACodec         string  `json:"acodec"`
-			Filesize       int64   `json:"filesize"`
-			FilesizeApprox int64   `json:"filesize_approx"`
-			FPS            float64 `json:"fps"`
-		} `json:"formats"`
-	}
+	var raw rawInfo
 	if err := json.Unmarshal(out, &raw); err != nil {
 		return nil, err
 	}
+	// Multi-video tweets on X return a playlist-like wrapper with entries[]
+	if len(raw.Formats) == 0 && len(raw.Entries) > 0 {
+		first := raw.Entries[0]
+		if first.Title == "" {
+			first.Title = raw.Title
+		}
+		if first.WebpageURL == "" {
+			first.WebpageURL = raw.WebpageURL
+		}
+		raw = first
+	}
 
-	// Pick best distinct video heights (1080p, 720p, 480p, etc.)
-	byHeight := make(map[int]VideoFormat)
+	type scoredFormat struct {
+		vf    VideoFormat
+		score float64
+	}
+	byHeight := make(map[int]scoredFormat)
+
 	for _, f := range raw.Formats {
-		hasVideo := f.VCodec != "" && f.VCodec != "none"
-		hasAudio := f.ACodec != "" && f.ACodec != "none"
-		if !hasVideo || f.Height <= 0 {
+		// Skip storyboards / mhtml / audio-only tracks
+		if f.Ext == "mhtml" || f.VCodec == "none" {
 			continue
 		}
+		if f.Height <= 0 {
+			continue
+		}
+		hasAudio := f.ACodec != "" && f.ACodec != "none"
 		size := f.Filesize
 		if size == 0 {
 			size = f.FilesizeApprox
 		}
+
 		formatID := f.FormatID
-		if !hasAudio {
+		// If video-only (common on YouTube 1080p+/4K and X HLS), auto-merge best audio
+		if f.ACodec == "none" {
 			formatID = f.FormatID + "+bestaudio/best"
 		}
+
 		label := fmt.Sprintf("%dp", f.Height)
 		if f.FPS >= 50 {
 			label = fmt.Sprintf("%dp%.0f", f.Height, f.FPS)
 		}
+
+		score := f.TBR
+		if f.Ext == "mp4" {
+			score += 5000
+		}
+		if hasAudio && (f.Protocol == "https" || f.Protocol == "http") {
+			score += 2500
+		}
+
 		candidate := VideoFormat{
 			ID:         formatID,
 			Label:      label,
@@ -167,9 +268,8 @@ func (r *Runner) Probe(targetURL, referer, cookies string) (*ProbeResult, error)
 			HasVideo:   true,
 			HasAudio:   true,
 		}
-		// Prefer mp4 or larger bitrate candidate per height
-		if existing, ok := byHeight[f.Height]; !ok || (f.Ext == "mp4" && existing.Filesize < size) {
-			byHeight[f.Height] = candidate
+		if existing, ok := byHeight[f.Height]; !ok || score > existing.score {
+			byHeight[f.Height] = scoredFormat{vf: candidate, score: score}
 		}
 	}
 
@@ -181,19 +281,24 @@ func (r *Runner) Probe(targetURL, referer, cookies string) (*ProbeResult, error)
 
 	formats := make([]VideoFormat, 0, len(heights))
 	for _, h := range heights {
-		formats = append(formats, byHeight[h])
+		formats = append(formats, byHeight[h].vf)
+	}
+
+	webpage := raw.WebpageURL
+	if webpage == "" {
+		webpage = targetURL
 	}
 
 	return &ProbeResult{
 		Title:      raw.Title,
-		WebpageURL: raw.WebpageURL,
+		WebpageURL: webpage,
 		Thumbnail:  raw.Thumbnail,
 		Duration:   raw.Duration,
 		Formats:    formats,
 	}, nil
 }
 
-func (r *Runner) Download(targetURL, formatID, referer, cookies string, onProgress func(ProgressUpdate)) {
+func (r *Runner) Download(targetURL, formatID, referer, userAgent string, cookies []messaging.CookieEntry, onProgress func(ProgressUpdate)) {
 	if r.YtDlpPath == "" {
 		onProgress(ProgressUpdate{Status: "error", Error: "yt-dlp binary not found"})
 		return
@@ -206,9 +311,13 @@ func (r *Runner) Download(targetURL, formatID, referer, cookies string, onProgre
 		formatID = "bestvideo+bestaudio/best"
 	}
 
-	outputTmpl := filepath.Join(r.DownloadDir, "%(title).120s.%(ext)s")
+	cookieFile, cleanup := writeTempCookieJar(cookies)
+	defer cleanup()
+
+	outputTmpl := filepath.Join(r.DownloadDir, "%(title).100B [%(id)s].%(ext)s")
 	args := []string{
 		"--newline",
+		"--progress",
 		"--no-playlist",
 		"--progress-template", "download:SNATCH|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s",
 		"-f", formatID,
@@ -221,8 +330,11 @@ func (r *Runner) Download(targetURL, formatID, referer, cookies string, onProgre
 	if referer != "" {
 		args = append(args, "--referer", referer)
 	}
-	if cookies != "" {
-		args = append(args, "--add-header", "Cookie: "+cookies)
+	if userAgent != "" {
+		args = append(args, "--user-agent", userAgent)
+	}
+	if cookieFile != "" {
+		args = append(args, "--cookies", cookieFile)
 	}
 	args = append(args, targetURL)
 
@@ -281,4 +393,21 @@ func (r *Runner) Download(targetURL, formatID, referer, cookies string, onProgre
 		Progress:   100,
 		OutputPath: outputPath,
 	})
+}
+
+func RevealFile(path string) error {
+	if path == "" {
+		return errors.New("empty path")
+	}
+	if _, err := os.Stat(path); err != nil {
+		return err
+	}
+	switch runtime.GOOS {
+	case "darwin":
+		return exec.Command("open", "-R", path).Start()
+	case "windows":
+		return exec.Command("explorer", "/select,"+path).Start()
+	default:
+		return exec.Command("xdg-open", filepath.Dir(path)).Start()
+	}
 }

@@ -15,7 +15,7 @@ export function App() {
 
   useEffect(() => {
     void refresh();
-    const timer = setInterval(() => void refresh(), 1200);
+    const timer = setInterval(() => void refresh(), 1000);
     return () => clearInterval(timer);
   }, []);
 
@@ -74,6 +74,10 @@ export function App() {
     }
   }
 
+  async function handleReveal(path: string) {
+    await chrome.runtime.sendMessage({ type: "REVEAL_FILE", path });
+  }
+
   async function handleClear() {
     await chrome.runtime.sendMessage({ type: "CLEAR_COMPLETED" });
     await refresh();
@@ -99,7 +103,7 @@ export function App() {
       {!helper?.connected && (
         <div className="card warn">
           <strong>Local helper not detected.</strong>
-          <p>{helper?.error ?? "Run scripts/install-native-host.sh to connect Snatch."}</p>
+          <p>{helper?.error ?? "Run make install-host to connect Snatch."}</p>
         </div>
       )}
 
@@ -151,7 +155,7 @@ export function App() {
 
         {jobs.length === 0 ? (
           <div className="empty">
-            Open any video page and click the floating <b>Snatch</b> icon on the top-right.
+            Open YouTube, X, or any video page and click the floating <b>Snatch</b> icon on the top-right.
           </div>
         ) : (
           <ul className="jobs">
@@ -175,12 +179,22 @@ export function App() {
                     style={{ width: `${Math.min(100, Math.max(0, job.progress))}%` }}
                   />
                 </div>
-                <div className="job-sub">
-                  {job.error
-                    ? job.error
-                    : [job.status, job.speed, job.eta ? `ETA ${job.eta}` : ""]
-                        .filter(Boolean)
-                        .join(" · ")}
+                <div className="job-row">
+                  <span className="job-sub">
+                    {job.error
+                      ? job.error
+                      : [job.status, job.speed, job.eta ? `ETA ${job.eta}` : ""]
+                          .filter(Boolean)
+                          .join(" · ")}
+                  </span>
+                  {job.status === "done" && job.outputPath && (
+                    <button
+                      className="link"
+                      onClick={() => handleReveal(job.outputPath!)}
+                    >
+                      Show file
+                    </button>
+                  )}
                 </div>
               </li>
             ))}

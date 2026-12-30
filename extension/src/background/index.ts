@@ -1,6 +1,7 @@
 import {
   NATIVE_HOST_NAME,
   UPDATE_MANIFEST_URL,
+  type CookieEntry,
   type DownloadJob,
   type ExtensionRequest,
   type HelperStatus,
@@ -14,6 +15,7 @@ import {
 const STORAGE_JOBS_KEY = "snatch_jobs";
 const STORAGE_UPDATE_KEY = "snatch_update";
 const UPDATE_ALARM_NAME = "snatch_check_update";
+const PROBE_CACHE_TTL_MS = 2 * 60 * 1000;
 
 let nativePort: chrome.runtime.Port | null = null;
 const pendingRequests = new Map<
@@ -24,7 +26,7 @@ const pendingRequests = new Map<
   }
 >();
 
-// Per-tab passive media URL sniffer (fallback when a site uses raw video/HLS URLs)
+const probeCache = new Map<string, { at: number; probe: ProbeResult }>();
 const sniffedByTab = new Map<number, SniffedMedia[]>();
 
 function makeId(): string {
@@ -126,13 +128,37 @@ function sendNative(req: Omit<NativeRequest, "id">): Promise<NativeResponse> {
   });
 }
 
-async function getCookieHeaderForUrl(url: string): Promise<string | undefined> {
+async function getCookiesForUrl(url: string): Promise<CookieEntry[]> {
   try {
-    const cookies = await chrome.cookies.getAll({ url });
-    if (!cookies.length) return undefined;
-    return cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+    const u = new URL(url);
+    const urlsToQuery = [url];
+    if (/(^|\.)(x|twitter)\.com$/i.test(u.hostname)) {
+      urlsToQuery.push("https://x.com/", "https://twitter.com/");
+    } else if (/(^|\.)youtube\.com$|(^|\.)youtu\.be$/i.test(u.hostname)) {
+      urlsToQuery.push("https://www.youtube.com/");
+    }
+
+    const seen = new Set<string>();
+    const out: CookieEntry[] = [];
+    for (const target of urlsToQuery) {
+      const list = await chrome.cookies.getAll({ url: target });
+      for (const c of list) {
+        const key = `${c.domain}|${c.path}|${c.name}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({
+          domain: c.domain,
+          path: c.path,
+          secure: c.secure,
+          expirationDate: c.expirationDate,
+          name: c.name,
+          value: c.value,
+        });
+      }
+    }
+    return out;
   } catch {
-    return undefined;
+    return [];
   }
 }
 
@@ -145,6 +171,7 @@ async function pingHelper(): Promise<HelperStatus> {
       ytdlpVersion: res.ytdlpVersion,
       ffmpegFound: res.ffmpegFound,
       extensionDir: res.extensionDir,
+      downloadDir: res.downloadDir,
     };
   } catch (err) {
     return {
@@ -162,7 +189,6 @@ async function checkForUpdate(): Promise<UpdateInfo> {
     hasUpdate: false,
   };
 
-  // Skip network call while placeholder URL is still configured
   if (UPDATE_MANIFEST_URL.includes("example.com")) {
     await chrome.storage.local.set({ [STORAGE_UPDATE_KEY]: fallback });
     return fallback;
@@ -197,7 +223,6 @@ async function checkForUpdate(): Promise<UpdateInfo> {
   }
 }
 
-// Sniff direct media / HLS / DASH URLs as a passive helper for generic sites
 chrome.webRequest.onHeadersReceived.addListener(
   (details) => {
     if (details.tabId < 0) return;
@@ -240,6 +265,57 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   }
 });
 
+async function probeWithFallback(
+  targetUrl: string,
+  mediaUrl: string | undefined,
+  pageUrl: string | undefined,
+  tabId: number | undefined
+): Promise<ProbeResult> {
+  const cached = probeCache.get(targetUrl);
+  if (cached && Date.now() - cached.at < PROBE_CACHE_TTL_MS) {
+    return cached.probe;
+  }
+
+  const cookies = await getCookiesForUrl(targetUrl);
+  try {
+    const res = await sendNative({
+      action: "probe",
+      url: targetUrl,
+      referer: pageUrl ?? targetUrl,
+      userAgent: navigator.userAgent,
+      cookies,
+    });
+    const probe: ProbeResult = res.probe ?? {
+      title: "Video",
+      webpageUrl: targetUrl,
+      formats: [],
+    };
+    probeCache.set(targetUrl, { at: Date.now(), probe });
+    return probe;
+  } catch (primaryErr) {
+    // Fallback to direct media URL or sniffed stream for generic sites
+    const fallbackUrl =
+      mediaUrl ?? (tabId !== undefined ? sniffedByTab.get(tabId)?.[0]?.url : undefined);
+    if (!fallbackUrl || fallbackUrl === targetUrl) {
+      throw primaryErr;
+    }
+    const res = await sendNative({
+      action: "probe",
+      url: fallbackUrl,
+      referer: pageUrl ?? targetUrl,
+      userAgent: navigator.userAgent,
+      cookies,
+    });
+    const probe: ProbeResult = res.probe ?? {
+      title: "Video",
+      webpageUrl: fallbackUrl,
+      formats: [],
+    };
+    probeCache.set(targetUrl, { at: Date.now(), probe });
+    return probe;
+  }
+}
+
 chrome.runtime.onMessage.addListener(
   (request: ExtensionRequest, sender, sendResponse) => {
     void (async () => {
@@ -267,32 +343,27 @@ chrome.runtime.onMessage.addListener(
           }
 
           case "PROBE_VIDEO": {
-            const targetUrl = request.pageUrl || request.url;
-            const cookies = await getCookieHeaderForUrl(targetUrl);
-            const res = await sendNative({
-              action: "probe",
-              url: targetUrl,
-              referer: request.pageUrl,
-              cookies,
-            });
-            const probe: ProbeResult = res.probe ?? {
-              title: "Video",
-              webpageUrl: targetUrl,
-              formats: [],
-            };
+            const targetUrl = request.url || request.pageUrl || "";
+            const probe = await probeWithFallback(
+              targetUrl,
+              request.mediaUrl,
+              request.pageUrl,
+              sender.tab?.id
+            );
             sendResponse({ ok: true, probe });
             return;
           }
 
           case "START_DOWNLOAD": {
-            const targetUrl = request.pageUrl || request.url;
-            const cookies = await getCookieHeaderForUrl(targetUrl);
+            const targetUrl = request.url || request.pageUrl || "";
+            const cookies = await getCookiesForUrl(targetUrl);
             const formatId = request.formatId || "bestvideo+bestaudio/best";
             const res = await sendNative({
               action: "download",
               url: targetUrl,
               formatId,
-              referer: request.pageUrl,
+              referer: request.pageUrl ?? targetUrl,
+              userAgent: navigator.userAgent,
               cookies,
             });
             const jobId = res.jobId ?? makeId();
@@ -308,10 +379,21 @@ chrome.runtime.onMessage.addListener(
             return;
           }
 
+          case "REVEAL_FILE": {
+            await sendNative({ action: "reveal", path: request.path });
+            sendResponse({ ok: true });
+            return;
+          }
+
           case "CLEAR_COMPLETED": {
             const jobs = await getJobs();
             await saveJobs(
-              jobs.filter((j) => j.status === "queued" || j.status === "downloading" || j.status === "merging")
+              jobs.filter(
+                (j) =>
+                  j.status === "queued" ||
+                  j.status === "downloading" ||
+                  j.status === "merging"
+              )
             );
             sendResponse({ ok: true });
             return;

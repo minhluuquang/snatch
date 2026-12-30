@@ -1,4 +1,5 @@
 import type { ProbeResult, VideoFormat } from "../shared/protocol";
+import { resolveVideoTarget } from "./sites";
 
 const MIN_VIDEO_WIDTH = 200;
 const MIN_VIDEO_HEIGHT = 120;
@@ -9,6 +10,7 @@ interface AttachedOverlay {
   button: HTMLButtonElement;
   menu: HTMLDivElement;
   menuOpen: boolean;
+  lastUrl: string;
 }
 
 const overlays = new WeakMap<HTMLVideoElement, AttachedOverlay>();
@@ -18,6 +20,13 @@ function formatSize(bytes?: number): string {
   if (!bytes || bytes <= 0) return "";
   const mb = bytes / (1024 * 1024);
   return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb.toFixed(1)} MB`;
+}
+
+function stopSiteEvents(el: HTMLElement): void {
+  // Prevent YouTube/X player containers from pausing/navigating on pointer interaction
+  for (const evt of ["mousedown", "mouseup", "pointerdown", "pointerup", "touchstart"]) {
+    el.addEventListener(evt, (e) => e.stopPropagation());
+  }
 }
 
 function createOverlay(video: HTMLVideoElement): AttachedOverlay {
@@ -35,22 +44,23 @@ function createOverlay(video: HTMLVideoElement): AttachedOverlay {
     .snatch-wrap {
       position: relative;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      user-select: none;
     }
     .snatch-btn {
       display: inline-flex;
       align-items: center;
       gap: 6px;
       padding: 6px 11px;
-      border: 1px solid rgba(255, 255, 255, 0.22);
+      border: 1px solid rgba(255, 255, 255, 0.25);
       border-radius: 999px;
-      background: rgba(15, 23, 42, 0.88);
+      background: rgba(15, 23, 42, 0.90);
       color: #ffffff;
       font-size: 12px;
       font-weight: 600;
       letter-spacing: 0.01em;
       cursor: pointer;
       backdrop-filter: blur(8px);
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.32);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.38);
       transition: transform 0.14s ease, background 0.14s ease;
     }
     .snatch-btn:hover {
@@ -61,29 +71,41 @@ function createOverlay(video: HTMLVideoElement): AttachedOverlay {
       width: 14px;
       height: 14px;
       fill: currentColor;
+      flex-shrink: 0;
     }
     .snatch-menu {
       position: absolute;
       top: calc(100% + 6px);
       right: 0;
-      width: 240px;
-      max-height: 280px;
+      width: 260px;
+      max-height: 300px;
       overflow-y: auto;
-      background: rgba(15, 23, 42, 0.96);
+      background: rgba(15, 23, 42, 0.97);
       color: #f8fafc;
-      border: 1px solid rgba(148, 163, 184, 0.24);
+      border: 1px solid rgba(148, 163, 184, 0.28);
       border-radius: 10px;
       padding: 6px;
-      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.52);
       display: none;
     }
     .snatch-menu.open {
       display: block;
     }
+    .snatch-header {
+      padding: 4px 8px 6px;
+      font-size: 11px;
+      color: #94a3b8;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+      margin-bottom: 4px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
     .snatch-status {
       padding: 8px;
       font-size: 12px;
       color: #cbd5e1;
+      line-height: 1.4;
     }
     .snatch-item {
       width: 100%;
@@ -101,7 +123,7 @@ function createOverlay(video: HTMLVideoElement): AttachedOverlay {
       cursor: pointer;
     }
     .snatch-item:hover {
-      background: rgba(79, 70, 229, 0.35);
+      background: rgba(79, 70, 229, 0.42);
     }
     .snatch-meta {
       font-size: 11px;
@@ -112,11 +134,13 @@ function createOverlay(video: HTMLVideoElement): AttachedOverlay {
 
   const wrap = document.createElement("div");
   wrap.className = "snatch-wrap";
+  stopSiteEvents(wrap);
 
   const button = document.createElement("button");
   button.type = "button";
   button.className = "snatch-btn";
   button.title = "Download video with Snatch";
+  button.setAttribute("aria-label", "Snatch video");
   button.innerHTML = `
     <svg viewBox="0 0 20 20" aria-hidden="true">
       <path d="M9 2h2v8.17l2.59-2.58L15 9l-5 5-5-5 1.41-1.41L9 10.17V2zm-6 14h14v2H3v-2z"/>
@@ -126,6 +150,7 @@ function createOverlay(video: HTMLVideoElement): AttachedOverlay {
 
   const menu = document.createElement("div");
   menu.className = "snatch-menu";
+  menu.setAttribute("role", "menu");
 
   wrap.append(button, menu);
   shadow.append(style, wrap);
@@ -137,11 +162,22 @@ function createOverlay(video: HTMLVideoElement): AttachedOverlay {
     button,
     menu,
     menuOpen: false,
+    lastUrl: "",
   };
 
   button.addEventListener("click", async (ev) => {
     ev.stopPropagation();
     ev.preventDefault();
+
+    // Close other open Snatch menus on the page (e.g., X feed)
+    for (const v of trackedVideos) {
+      if (v === video) continue;
+      const other = overlays.get(v);
+      if (other?.menuOpen) {
+        other.menuOpen = false;
+        other.menu.classList.remove("open");
+      }
+    }
 
     if (state.menuOpen) {
       state.menuOpen = false;
@@ -149,25 +185,33 @@ function createOverlay(video: HTMLVideoElement): AttachedOverlay {
       return;
     }
 
+    const target = resolveVideoTarget(video);
+    state.lastUrl = target.url;
     state.menuOpen = true;
     menu.classList.add("open");
     menu.innerHTML = `<div class="snatch-status">Checking formats...</div>`;
 
-    const videoUrl = video.currentSrc || video.src || window.location.href;
-    const response = (await chrome.runtime.sendMessage({
-      type: "PROBE_VIDEO",
-      url: videoUrl,
-      pageUrl: window.location.href,
-    })) as { ok?: boolean; probe?: ProbeResult; error?: string };
+    try {
+      const response = (await chrome.runtime.sendMessage({
+        type: "PROBE_VIDEO",
+        url: target.url,
+        mediaUrl: target.mediaUrl,
+        pageUrl: window.location.href,
+      })) as { ok?: boolean; probe?: ProbeResult; error?: string };
 
-    if (!response?.ok || !response.probe) {
+      if (!response?.ok || !response.probe) {
+        menu.innerHTML = `<div class="snatch-status">Error: ${
+          response?.error ?? "Helper not connected. Open Snatch popup."
+        }</div>`;
+        return;
+      }
+
+      renderFormats(state, response.probe, target.url, target.mediaUrl);
+    } catch (err) {
       menu.innerHTML = `<div class="snatch-status">Error: ${
-        response?.error ?? "Helper not connected. Open Snatch popup."
+        err instanceof Error ? err.message : String(err)
       }</div>`;
-      return;
     }
-
-    renderFormats(state, response.probe, videoUrl);
   });
 
   return state;
@@ -176,13 +220,22 @@ function createOverlay(video: HTMLVideoElement): AttachedOverlay {
 function renderFormats(
   state: AttachedOverlay,
   probe: ProbeResult,
-  fallbackUrl: string
+  targetUrl: string,
+  mediaUrl?: string
 ): void {
   state.menu.innerHTML = "";
 
+  if (probe.title) {
+    const header = document.createElement("div");
+    header.className = "snatch-header";
+    header.textContent = probe.title;
+    header.title = probe.title;
+    state.menu.appendChild(header);
+  }
+
   const quickBest: VideoFormat = {
     id: "bestvideo+bestaudio/best",
-    label: "Best Quality (Auto Merge)",
+    label: "Best Quality (MP4)",
     ext: "mp4",
     hasVideo: true,
     hasAudio: true,
@@ -202,6 +255,7 @@ function renderFormats(
     const item = document.createElement("button");
     item.type = "button";
     item.className = "snatch-item";
+    item.setAttribute("role", "menuitem");
 
     const left = document.createElement("span");
     left.textContent = fmt.label;
@@ -218,18 +272,19 @@ function renderFormats(
       state.menu.innerHTML = `<div class="snatch-status">Starting download...</div>`;
       const res = (await chrome.runtime.sendMessage({
         type: "START_DOWNLOAD",
-        url: probe.webpageUrl || fallbackUrl,
+        url: probe.webpageUrl || targetUrl,
+        mediaUrl,
         pageUrl: window.location.href,
-        title: probe.title,
+        title: probe.title || "Video",
         formatId: fmt.id,
       })) as { ok?: boolean; error?: string };
 
       if (res?.ok) {
-        state.menu.innerHTML = `<div class="snatch-status">Downloading! Check Snatch popup.</div>`;
+        state.menu.innerHTML = `<div class="snatch-status">Downloading to Downloads/Snatch!</div>`;
         setTimeout(() => {
           state.menuOpen = false;
           state.menu.classList.remove("open");
-        }, 1400);
+        }, 1600);
       } else {
         state.menu.innerHTML = `<div class="snatch-status">Failed: ${res?.error ?? "Unknown error"}</div>`;
       }
@@ -239,7 +294,30 @@ function renderFormats(
   }
 }
 
+function isVideoActuallyVisible(video: HTMLVideoElement, rect: DOMRect): boolean {
+  if (rect.width < MIN_VIDEO_WIDTH || rect.height < MIN_VIDEO_HEIGHT) return false;
+  if (rect.bottom <= 40 || rect.top >= window.innerHeight - 20) return false;
+  if (rect.right <= 20 || rect.left >= window.innerWidth - 20) return false;
+
+  // Ensure the top-right anchor isn't scrolled above the viewport
+  if (rect.top < -24) return false;
+
+  const style = window.getComputedStyle(video);
+  if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity) < 0.05) {
+    return false;
+  }
+
+  // Skip empty placeholder <video> elements with no source/data yet
+  if (!video.currentSrc && !video.src && video.readyState === 0) {
+    return false;
+  }
+
+  return true;
+}
+
 function updatePositions(): void {
+  const fsEl = document.fullscreenElement;
+
   for (const video of Array.from(trackedVideos)) {
     const overlay = overlays.get(video);
     if (!overlay) continue;
@@ -250,23 +328,30 @@ function updatePositions(): void {
       continue;
     }
 
-    const rect = video.getBoundingClientRect();
-    const visible =
-      rect.width >= MIN_VIDEO_WIDTH &&
-      rect.height >= MIN_VIDEO_HEIGHT &&
-      rect.bottom > 0 &&
-      rect.right > 0 &&
-      rect.top < window.innerHeight &&
-      rect.left < window.innerWidth;
+    // If user navigated via SPA (e.g. YouTube next video), reset open menu
+    const target = resolveVideoTarget(video);
+    if (overlay.menuOpen && overlay.lastUrl && overlay.lastUrl !== target.url) {
+      overlay.menuOpen = false;
+      overlay.menu.classList.remove("open");
+    }
 
-    if (!visible) {
+    // Mount inside fullscreen element if active, else documentElement
+    const desiredParent = fsEl && fsEl.contains(video) ? fsEl : document.documentElement;
+    if (overlay.host.parentElement !== desiredParent) {
+      desiredParent.appendChild(overlay.host);
+    }
+
+    const rect = video.getBoundingClientRect();
+    if (!isVideoActuallyVisible(video, rect)) {
       overlay.host.style.display = "none";
       continue;
     }
 
     overlay.host.style.display = "block";
-    overlay.host.style.top = `${Math.max(8, rect.top + 10)}px`;
-    overlay.host.style.left = `${Math.min(window.innerWidth - 104, rect.right - 98)}px`;
+    const top = Math.max(10, Math.min(window.innerHeight - 44, rect.top + 12));
+    const left = Math.max(10, Math.min(window.innerWidth - 106, rect.right - 100));
+    overlay.host.style.top = `${top}px`;
+    overlay.host.style.left = `${left}px`;
   }
 }
 
@@ -280,12 +365,27 @@ function scanVideos(): void {
   updatePositions();
 }
 
-// Observe DOM mutations & reposition smoothly on scroll/resize
+// Close menu when clicking outside
+document.addEventListener("click", (ev) => {
+  for (const video of trackedVideos) {
+    const overlay = overlays.get(video);
+    if (overlay?.menuOpen && !overlay.host.contains(ev.target as Node)) {
+      overlay.menuOpen = false;
+      overlay.menu.classList.remove("open");
+    }
+  }
+});
+
+// Observe DOM mutations, SPA navigations, fullscreen, and viewport movement
 const observer = new MutationObserver(() => scanVideos());
 observer.observe(document.documentElement, { childList: true, subtree: true });
 
-window.addEventListener("scroll", updatePositions, { passive: true });
+window.addEventListener("scroll", updatePositions, { passive: true, capture: true });
 window.addEventListener("resize", updatePositions, { passive: true });
-setInterval(updatePositions, 1000);
+document.addEventListener("fullscreenchange", updatePositions);
+window.addEventListener("yt-navigate-finish", () => {
+  setTimeout(scanVideos, 300);
+});
+setInterval(scanVideos, 800);
 
 scanVideos();

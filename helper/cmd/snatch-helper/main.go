@@ -48,10 +48,11 @@ func handleRequest(ch *messaging.Channel, runner *ytdlp.Runner, extDir string, r
 			YtDlpVersion:  runner.Version(),
 			FFmpegFound:   runner.FFmpegPath != "",
 			ExtensionDir:  extDir,
+			DownloadDir:   runner.DownloadDir,
 		})
 
 	case "probe":
-		probe, err := runner.Probe(req.URL, req.Referer, req.Cookies)
+		probe, err := runner.Probe(req.URL, req.Referer, req.UserAgent, req.Cookies)
 		if err != nil {
 			_ = ch.Write(messaging.Response{ID: req.ID, Event: "error", OK: false, Error: err.Error()})
 			return
@@ -72,7 +73,7 @@ func handleRequest(ch *messaging.Channel, runner *ytdlp.Runner, extDir string, r
 			JobID: jobID,
 		})
 
-		runner.Download(req.URL, req.FormatID, req.Referer, req.Cookies, func(u ytdlp.ProgressUpdate) {
+		runner.Download(req.URL, req.FormatID, req.Referer, req.UserAgent, req.Cookies, func(u ytdlp.ProgressUpdate) {
 			_ = ch.Write(messaging.Response{
 				ID:         req.ID,
 				Event:      "progress",
@@ -86,6 +87,13 @@ func handleRequest(ch *messaging.Channel, runner *ytdlp.Runner, extDir string, r
 				Error:      u.Error,
 			})
 		})
+
+	case "reveal":
+		if err := ytdlp.RevealFile(req.Path); err != nil {
+			_ = ch.Write(messaging.Response{ID: req.ID, Event: "error", OK: false, Error: err.Error()})
+			return
+		}
+		_ = ch.Write(messaging.Response{ID: req.ID, Event: "result", OK: true})
 
 	case "update_ytdlp":
 		ver, err := runner.SelfUpdate()

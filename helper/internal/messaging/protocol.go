@@ -10,17 +10,27 @@ import (
 
 const maxMessageSize = 4 * 1024 * 1024 // 4 MiB safety cap
 
+type CookieEntry struct {
+	Domain         string  `json:"domain"`
+	Path           string  `json:"path"`
+	Secure         bool    `json:"secure"`
+	ExpirationDate float64 `json:"expirationDate,omitempty"`
+	Name           string  `json:"name"`
+	Value          string  `json:"value"`
+}
+
 // Request is an incoming message from the Chrome extension.
 type Request struct {
-	ID          string `json:"id"`
-	Action      string `json:"action"`
-	URL         string `json:"url,omitempty"`
-	FormatID    string `json:"formatId,omitempty"`
-	Cookies     string `json:"cookies,omitempty"`
-	Referer     string `json:"referer,omitempty"`
-	UserAgent   string `json:"userAgent,omitempty"`
-	DownloadURL string `json:"downloadUrl,omitempty"`
-	SHA256      string `json:"sha256,omitempty"`
+	ID          string        `json:"id"`
+	Action      string        `json:"action"`
+	URL         string        `json:"url,omitempty"`
+	FormatID    string        `json:"formatId,omitempty"`
+	Cookies     []CookieEntry `json:"cookies,omitempty"`
+	Referer     string        `json:"referer,omitempty"`
+	UserAgent   string        `json:"userAgent,omitempty"`
+	Path        string        `json:"path,omitempty"`
+	DownloadURL string        `json:"downloadUrl,omitempty"`
+	SHA256      string        `json:"sha256,omitempty"`
 }
 
 // Response is an outgoing message to the Chrome extension.
@@ -33,6 +43,7 @@ type Response struct {
 	YtDlpVersion  string      `json:"ytdlpVersion,omitempty"`
 	FFmpegFound   bool        `json:"ffmpegFound,omitempty"`
 	ExtensionDir  string      `json:"extensionDir,omitempty"`
+	DownloadDir   string      `json:"downloadDir,omitempty"`
 	Probe         interface{} `json:"probe,omitempty"`
 	JobID         string      `json:"jobId,omitempty"`
 	Status        string      `json:"status,omitempty"`

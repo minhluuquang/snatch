@@ -3,6 +3,15 @@ export const NATIVE_HOST_NAME = "com.snatch.helper";
 // Replace with your real GitHub Releases / CDN manifest URL when publishing
 export const UPDATE_MANIFEST_URL = "https://example.com/snatch/latest.json";
 
+export interface CookieEntry {
+  domain: string;
+  path: string;
+  secure: boolean;
+  expirationDate?: number;
+  name: string;
+  value: string;
+}
+
 export interface VideoFormat {
   id: string;
   label: string;
@@ -41,6 +50,7 @@ export interface HelperStatus {
   ytdlpVersion?: string;
   ffmpegFound?: boolean;
   extensionDir?: string;
+  downloadDir?: string;
   error?: string;
 }
 
@@ -60,11 +70,18 @@ export interface SniffedMedia {
   detectedAt: number;
 }
 
-// Messages between extension UI/content <-> background service worker
 export type ExtensionRequest =
   | { type: "PING_HELPER" }
-  | { type: "PROBE_VIDEO"; url: string; pageUrl?: string }
-  | { type: "START_DOWNLOAD"; url: string; title?: string; formatId?: string; pageUrl?: string }
+  | { type: "PROBE_VIDEO"; url: string; mediaUrl?: string; pageUrl?: string }
+  | {
+      type: "START_DOWNLOAD";
+      url: string;
+      mediaUrl?: string;
+      title?: string;
+      formatId?: string;
+      pageUrl?: string;
+    }
+  | { type: "REVEAL_FILE"; path: string }
   | { type: "GET_STATE" }
   | { type: "CLEAR_COMPLETED" }
   | { type: "CHECK_UPDATE" }
@@ -77,15 +94,21 @@ export interface ExtensionState {
   update: UpdateInfo;
 }
 
-// Messages between background service worker <-> Go Native Messaging Helper
 export interface NativeRequest {
   id: string;
-  action: "ping" | "probe" | "download" | "update_extension" | "update_ytdlp";
+  action:
+    | "ping"
+    | "probe"
+    | "download"
+    | "reveal"
+    | "update_extension"
+    | "update_ytdlp";
   url?: string;
   formatId?: string;
-  cookies?: string;
+  cookies?: CookieEntry[];
   referer?: string;
   userAgent?: string;
+  path?: string;
   downloadUrl?: string;
   sha256?: string;
 }
@@ -95,14 +118,12 @@ export interface NativeResponse {
   event?: "result" | "progress" | "error";
   ok?: boolean;
   error?: string;
-  // ping fields
   helperVersion?: string;
   ytdlpVersion?: string;
   ffmpegFound?: boolean;
   extensionDir?: string;
-  // probe fields
+  downloadDir?: string;
   probe?: ProbeResult;
-  // download progress / completion fields
   jobId?: string;
   status?: DownloadJob["status"];
   progress?: number;

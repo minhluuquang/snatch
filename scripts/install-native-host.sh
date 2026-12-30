@@ -13,7 +13,7 @@ if [[ ! -x "$BIN_PATH" ]]; then
   exit 1
 fi
 
-# Create a wrapper so Chrome Native Messaging has PATH and SNATCH_EXTENSION_DIR
+# Create a wrapper so Chrome/BrowserOS Native Messaging has PATH and SNATCH_EXTENSION_DIR
 cat > "$LAUNCHER_PATH" <<EOF
 #!/usr/bin/env bash
 export PATH="\$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:\$PATH"
@@ -22,16 +22,7 @@ exec "$BIN_PATH" "\$@"
 EOF
 chmod +x "$LAUNCHER_PATH"
 
-OS="$(uname -s)"
-if [[ "$OS" == "Darwin" ]]; then
-  TARGET_DIR="$HOME/Library/Application Support/Google/Chrome/NativeMessagingHosts"
-else
-  TARGET_DIR="$HOME/.config/google-chrome/NativeMessagingHosts"
-fi
-
-mkdir -p "$TARGET_DIR"
-
-cat > "$TARGET_DIR/$HOST_NAME.json" <<EOF
+MANIFEST_JSON=$(cat <<EOF
 {
   "name": "$HOST_NAME",
   "description": "Snatch local yt-dlp + extension updater helper",
@@ -42,7 +33,34 @@ cat > "$TARGET_DIR/$HOST_NAME.json" <<EOF
   ]
 }
 EOF
+)
 
-echo "Installed Native Messaging Host -> $TARGET_DIR/$HOST_NAME.json"
+install_manifest() {
+  local base_dir="$1"
+  local force="${2:-0}"
+  if [[ "$force" == "1" || -d "$base_dir" ]]; then
+    local target="$base_dir/NativeMessagingHosts"
+    mkdir -p "$target"
+    printf '%s\n' "$MANIFEST_JSON" > "$target/$HOST_NAME.json"
+    echo "Installed -> $target/$HOST_NAME.json"
+  fi
+}
+
+OS="$(uname -s)"
+if [[ "$OS" == "Darwin" ]]; then
+  install_manifest "$HOME/Library/Application Support/Google/Chrome" 1
+  install_manifest "$HOME/Library/Application Support/BrowserClaw" 0
+  install_manifest "$HOME/Library/Application Support/BrowserOS" 0
+  install_manifest "$HOME/Library/Application Support/Chromium" 0
+  install_manifest "$HOME/Library/Application Support/BraveSoftware/Brave-Browser" 0
+  install_manifest "$HOME/Library/Application Support/Microsoft Edge" 0
+  install_manifest "$HOME/Library/Application Support/Arc/User Data" 0
+else
+  install_manifest "$HOME/.config/google-chrome" 1
+  install_manifest "$HOME/.config/chromium" 0
+  install_manifest "$HOME/.config/BraveSoftware/Brave-Browser" 0
+  install_manifest "$HOME/.config/microsoft-edge" 0
+fi
+
 echo "Extension ID locked to: $EXT_ID"
 echo "Extension dir: $EXT_DIR"
