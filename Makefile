@@ -18,7 +18,7 @@ else
 endif
 
 build-dmg: build-extension
-	chmod +x scripts/build-macos-dmg.sh
+	chmod +x scripts/build-macos-dmg.sh scripts/render-dmg-bg.swift
 	./scripts/build-macos-dmg.sh
 
 install-host: build-helper
@@ -29,6 +29,9 @@ test:
 	cd extension && npm run typecheck
 	cd helper && go test ./...
 	cd setup && go test ./...
+ifeq ($(UNAME_S),Darwin)
+	cd macos-setup && swift build
+endif
 
 pack-release: build-extension
 	mkdir -p release
@@ -36,5 +39,5 @@ pack-release: build-extension
 	shasum -a 256 release/snatch-extension.zip
 
 clean:
-	rm -rf extension/dist bin release
+	rm -rf extension/dist bin release macos-setup/.build
 	rm -f setup/cmd/snatch-setup/payload/extension.zip setup/cmd/snatch-setup/payload/snatch-helper setup/cmd/snatch-setup/payload/snatch-helper.exe

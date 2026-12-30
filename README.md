@@ -6,8 +6,7 @@ Minimalist, IDM-style Chrome extension for grabbing videos from **YouTube**, **X
 
 Download the latest installer from [**GitHub Releases**](https://github.com/minhluuquang/snatch/releases/latest):
 
-- **macOS (Apple Silicon):** `Snatch-Setup-macOS-arm64.dmg`
-- **macOS (Intel):** `Snatch-Setup-macOS-x64.dmg`
+- **macOS (Apple Silicon & Intel — Universal):** `Snatch-Setup-macOS.dmg`
 - **Windows:** `Snatch-Setup-Windows-x64.exe`
 
 > **Unsigned build note:** Until code-signing certificates are added, macOS users can **Right-click → Open** on `Snatch Setup` (or run `xattr -cr "Snatch Setup.app"`), and Windows users can click **More info → Run anyway** on SmartScreen.

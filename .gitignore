@@ -1,6 +1,7 @@
 # Dependencies & builds
 extension/node_modules/
 extension/dist/
+macos-setup/.build/
 bin/
 release/
 setup/cmd/snatch-setup/payload/extension.zip

@@ -2,43 +2,45 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ARCH="${1:-$(uname -m)}"
-if [[ "$ARCH" == "aarch64" || "$ARCH" == "arm64" ]]; then
-  GOARCH="arm64"
-  LABEL="arm64"
-else
-  GOARCH="amd64"
-  LABEL="x64"
-fi
-
 VERSION="${SNATCH_VERSION:-0.3.0}"
 STAGE_DIR="$(mktemp -d)"
 trap 'rm -rf "$STAGE_DIR"' EXIT
 
 mkdir -p "$ROOT_DIR/release"
 
-# 1. Stage embedded extension.zip + snatch-helper into setup/payload
-PAYLOAD_DIR="$ROOT_DIR/setup/cmd/snatch-setup/payload"
-rm -f "$PAYLOAD_DIR/extension.zip" "$PAYLOAD_DIR/snatch-helper" "$PAYLOAD_DIR/snatch-helper.exe"
+# 1. Build Universal Go snatch-helper (arm64 + amd64)
+echo "Building universal snatch-helper (arm64 + x86_64)..."
+NATIVE_ARCH="$(go env GOARCH)"
+ARM_FLAGS="-s -w"
+AMD_FLAGS="-s -w"
+if [[ "$NATIVE_ARCH" == "arm64" ]]; then ARM_FLAGS="-linkmode=external"; fi
+if [[ "$NATIVE_ARCH" == "amd64" ]]; then AMD_FLAGS="-linkmode=external"; fi
+(cd "$ROOT_DIR/helper" && GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="$ARM_FLAGS" -o "$STAGE_DIR/helper-arm64" ./cmd/snatch-helper)
+(cd "$ROOT_DIR/helper" && GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="$AMD_FLAGS" -o "$STAGE_DIR/helper-amd64" ./cmd/snatch-helper)
+lipo -create -output "$STAGE_DIR/snatch-helper" "$STAGE_DIR/helper-arm64" "$STAGE_DIR/helper-amd64"
+chmod +x "$STAGE_DIR/snatch-helper"
 
-(cd "$ROOT_DIR/extension/dist" && zip -qr "$PAYLOAD_DIR/extension.zip" .)
+# 2. Zip extension/dist
+echo "Packaging extension.zip..."
+(cd "$ROOT_DIR/extension/dist" && zip -qr "$STAGE_DIR/extension.zip" .)
 
-HELPER_LDFLAGS="-s -w"
-if [[ "$GOARCH" == "$(go env GOARCH)" ]]; then
-  HELPER_LDFLAGS="-linkmode=external"
+# 3. Build Universal Native SwiftUI SnatchSetup (arm64 + x86_64)
+echo "Building universal native SwiftUI Snatch Setup..."
+(cd "$ROOT_DIR/macos-setup" && swift build -c release --arch arm64 --arch x86_64)
+SWIFT_BIN="$ROOT_DIR/macos-setup/.build/apple/Products/Release/SnatchSetup"
+if [[ ! -x "$SWIFT_BIN" ]]; then
+  SWIFT_BIN="$(cd "$ROOT_DIR/macos-setup" && swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/SnatchSetup"
 fi
-(cd "$ROOT_DIR/helper" && GOOS=darwin GOARCH="$GOARCH" go build -trimpath -ldflags="$HELPER_LDFLAGS" -o "$PAYLOAD_DIR/snatch-helper" ./cmd/snatch-helper)
-if [[ "$GOARCH" == "$(go env GOARCH)" ]]; then
-  codesign -s - --force "$PAYLOAD_DIR/snatch-helper" >/dev/null 2>&1 || true
-fi
 
-# 2. Build Snatch Setup.app bundle
+# 4. Assemble Snatch Setup.app bundle
 APP_DIR="$STAGE_DIR/Snatch Setup.app"
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
-(cd "$ROOT_DIR/setup" && GOOS=darwin GOARCH="$GOARCH" go build -trimpath -ldflags="$HELPER_LDFLAGS" -o "$APP_DIR/Contents/MacOS/snatch-setup" ./cmd/snatch-setup)
+cp "$SWIFT_BIN" "$APP_DIR/Contents/MacOS/SnatchSetup"
+cp "$STAGE_DIR/extension.zip" "$APP_DIR/Contents/Resources/extension.zip"
+cp "$STAGE_DIR/snatch-helper" "$APP_DIR/Contents/Resources/snatch-helper"
 
-# Generate macOS .icns icon from extension/public/icons/icon128.png
+# Generate macOS .icns icon
 ICONSET="$STAGE_DIR/Snatch.iconset"
 mkdir -p "$ICONSET"
 SRC_ICON="$ROOT_DIR/extension/public/icons/icon128.png"
@@ -64,31 +66,65 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
   <key>CFBundleShortVersionString</key>
   <string>${VERSION}</string>
   <key>CFBundleExecutable</key>
-  <string>snatch-setup</string>
+  <string>SnatchSetup</string>
   <key>CFBundleIconFile</key>
   <string>Snatch</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>LSMinimumSystemVersion</key>
-  <string>12.0</string>
-  <key>LSUIElement</key>
+  <string>13.0</string>
+  <key>NSHighResolutionCapable</key>
   <true/>
 </dict>
 </plist>
 EOF
 
-# Ad-hoc sign the app bundle (swap for Apple Developer ID when ready)
+# Ad-hoc sign nested helper and app bundle (swap for Developer ID Application cert when ready)
+codesign --force --sign - "$APP_DIR/Contents/Resources/snatch-helper" >/dev/null 2>&1 || true
 codesign --deep --force --sign - "$APP_DIR" >/dev/null 2>&1 || true
 
-# 3. Package DMG
-DMG_OUT="$ROOT_DIR/release/Snatch-Setup-macOS-${LABEL}.dmg"
-rm -f "$DMG_OUT"
+# Copy standalone app to release/ for quick local testing too
+rm -rf "$ROOT_DIR/release/Snatch Setup.app"
+cp -R "$APP_DIR" "$ROOT_DIR/release/Snatch Setup.app"
+
+# 5. Render Warm Minimal Retina DMG background & create styled DMG
 DMG_STAGE="$STAGE_DIR/dmg"
-mkdir -p "$DMG_STAGE"
+mkdir -p "$DMG_STAGE/.background"
 cp -R "$APP_DIR" "$DMG_STAGE/"
-hdiutil create -volname "Snatch Setup" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_OUT" >/dev/null
+swift "$ROOT_DIR/scripts/render-dmg-bg.swift" "$DMG_STAGE/.background/bg.png"
 
-# Clean up staged payload binaries
-rm -f "$PAYLOAD_DIR/extension.zip" "$PAYLOAD_DIR/snatch-helper"
+RW_DMG="$STAGE_DIR/snatch-rw.dmg"
+DMG_OUT="$ROOT_DIR/release/Snatch-Setup-macOS.dmg"
+rm -f "$DMG_OUT"
 
-echo "Built $DMG_OUT ($(du -h "$DMG_OUT" | awk '{print $1}'))"
+hdiutil create -volname "Snatch Setup" -srcfolder "$DMG_STAGE" -ov -format UDRW "$RW_DMG" >/dev/null
+
+# Style the DMG Finder window if GUI Finder session is available (non-fatal on headless CI)
+MOUNT_DIR="$(hdiutil attach -readwrite -noverify -noautoopen "$RW_DMG" | awk '/\/Volumes\// {print substr($0, index($0, "/Volumes/"))}' | head -n 1)"
+if [[ -n "$MOUNT_DIR" ]]; then
+  VOL_NAME="$(basename "$MOUNT_DIR")"
+  osascript <<OSA >/dev/null 2>&1 || true
+tell application "Finder"
+  tell disk "$VOL_NAME"
+    open
+    set current view of container window to icon view
+    set toolbar visible of container window to false
+    set statusbar visible of container window to false
+    set the bounds of container window to {400, 220, 940, 560}
+    set opts to the icon view options of container window
+    set arrangement of opts to not arranged
+    set icon size of opts to 96
+    set background picture of opts to file ".background:bg.png"
+    set position of item "Snatch Setup.app" of container window to {270, 138}
+    update without registering applications
+    delay 1
+    close
+  end tell
+end tell
+OSA
+  sync
+  hdiutil detach "$MOUNT_DIR" -quiet || hdiutil detach "$MOUNT_DIR" -force -quiet || true
+fi
+
+hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$DMG_OUT" >/dev/null
+echo "Built Universal DMG -> $DMG_OUT ($(du -h "$DMG_OUT" | awk '{print $1}'))"
