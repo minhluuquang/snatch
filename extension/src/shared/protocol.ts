@@ -3,6 +3,48 @@ export const NATIVE_HOST_NAME = "com.snatch.helper";
 // Replace with your real GitHub Releases / CDN manifest URL when publishing
 export const UPDATE_MANIFEST_URL = "https://example.com/snatch/latest.json";
 
+export const STORAGE_JOBS_KEY = "snatch_jobs";
+export const STORAGE_SETTINGS_KEY = "snatch_settings";
+export const STORAGE_UPDATE_KEY = "snatch_update";
+
+export type DefaultQuality = "best" | "1080p" | "720p" | "audio";
+
+export interface UserSettings {
+  defaultQuality: DefaultQuality;
+}
+
+export const DEFAULT_SETTINGS: UserSettings = {
+  defaultQuality: "best",
+};
+
+export function qualityToFormatId(q: DefaultQuality): string {
+  switch (q) {
+    case "1080p":
+      return "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best";
+    case "720p":
+      return "bestvideo[height<=720]+bestaudio/best[height<=720]/best";
+    case "audio":
+      return "bestaudio/best";
+    case "best":
+    default:
+      return "bestvideo+bestaudio/best";
+  }
+}
+
+export function qualityToLabel(q: DefaultQuality): string {
+  switch (q) {
+    case "1080p":
+      return "1080p";
+    case "720p":
+      return "720p";
+    case "audio":
+      return "Audio";
+    case "best":
+    default:
+      return "Best";
+  }
+}
+
 export interface CookieEntry {
   domain: string;
   path: string;
@@ -35,11 +77,13 @@ export interface DownloadJob {
   url: string;
   title: string;
   formatId: string;
-  status: "queued" | "downloading" | "merging" | "done" | "error";
+  qualityLabel?: string;
+  status: "queued" | "downloading" | "merging" | "done" | "error" | "cancelled";
   progress: number; // 0..100
   speed?: string;
   eta?: string;
   outputPath?: string;
+  filesize?: number;
   error?: string;
   createdAt: number;
 }
@@ -79,10 +123,14 @@ export type ExtensionRequest =
       mediaUrl?: string;
       title?: string;
       formatId?: string;
+      qualityLabel?: string;
       pageUrl?: string;
     }
-  | { type: "REVEAL_FILE"; path: string }
+  | { type: "CANCEL_DOWNLOAD"; jobId: string }
+  | { type: "REMOVE_JOB"; jobId: string }
+  | { type: "REVEAL_FILE"; path?: string }
   | { type: "GET_STATE" }
+  | { type: "SET_SETTINGS"; settings: Partial<UserSettings> }
   | { type: "CLEAR_COMPLETED" }
   | { type: "CHECK_UPDATE" }
   | { type: "APPLY_UPDATE" }
@@ -91,6 +139,7 @@ export type ExtensionRequest =
 export interface ExtensionState {
   helper: HelperStatus;
   jobs: DownloadJob[];
+  settings: UserSettings;
   update: UpdateInfo;
 }
 
@@ -100,11 +149,13 @@ export interface NativeRequest {
     | "ping"
     | "probe"
     | "download"
+    | "cancel"
     | "reveal"
     | "update_extension"
     | "update_ytdlp";
   url?: string;
   formatId?: string;
+  jobId?: string;
   cookies?: CookieEntry[];
   referer?: string;
   userAgent?: string;
@@ -125,9 +176,11 @@ export interface NativeResponse {
   downloadDir?: string;
   probe?: ProbeResult;
   jobId?: string;
+  title?: string;
   status?: DownloadJob["status"];
   progress?: number;
   speed?: string;
   eta?: string;
   outputPath?: string;
+  filesize?: number;
 }

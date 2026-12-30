@@ -25,6 +25,7 @@ type Request struct {
 	Action      string        `json:"action"`
 	URL         string        `json:"url,omitempty"`
 	FormatID    string        `json:"formatId,omitempty"`
+	JobID       string        `json:"jobId,omitempty"`
 	Cookies     []CookieEntry `json:"cookies,omitempty"`
 	Referer     string        `json:"referer,omitempty"`
 	UserAgent   string        `json:"userAgent,omitempty"`
@@ -46,11 +47,13 @@ type Response struct {
 	DownloadDir   string      `json:"downloadDir,omitempty"`
 	Probe         interface{} `json:"probe,omitempty"`
 	JobID         string      `json:"jobId,omitempty"`
+	Title         string      `json:"title,omitempty"`
 	Status        string      `json:"status,omitempty"`
 	Progress      float64     `json:"progress,omitempty"`
 	Speed         string      `json:"speed,omitempty"`
 	ETA           string      `json:"eta,omitempty"`
 	OutputPath    string      `json:"outputPath,omitempty"`
+	Filesize      int64       `json:"filesize,omitempty"`
 }
 
 // Channel wraps stdin/stdout with Chrome's 4-byte LE length-prefixed JSON framing.

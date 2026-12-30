@@ -2,6 +2,7 @@ package ytdlp
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,10 +38,12 @@ type ProbeResult struct {
 
 type ProgressUpdate struct {
 	Status     string
+	Title      string
 	Progress   float64
 	Speed      string
 	ETA        string
 	OutputPath string
+	Filesize   int64
 	Error      string
 }
 
@@ -208,7 +211,6 @@ func (r *Runner) Probe(targetURL, referer, userAgent string, cookies []messaging
 	if err := json.Unmarshal(out, &raw); err != nil {
 		return nil, err
 	}
-	// Multi-video tweets on X return a playlist-like wrapper with entries[]
 	if len(raw.Formats) == 0 && len(raw.Entries) > 0 {
 		first := raw.Entries[0]
 		if first.Title == "" {
@@ -227,11 +229,7 @@ func (r *Runner) Probe(targetURL, referer, userAgent string, cookies []messaging
 	byHeight := make(map[int]scoredFormat)
 
 	for _, f := range raw.Formats {
-		// Skip storyboards / mhtml / audio-only tracks
-		if f.Ext == "mhtml" || f.VCodec == "none" {
-			continue
-		}
-		if f.Height <= 0 {
+		if f.Ext == "mhtml" || f.VCodec == "none" || f.Height <= 0 {
 			continue
 		}
 		hasAudio := f.ACodec != "" && f.ACodec != "none"
@@ -241,7 +239,6 @@ func (r *Runner) Probe(targetURL, referer, userAgent string, cookies []messaging
 		}
 
 		formatID := f.FormatID
-		// If video-only (common on YouTube 1080p+/4K and X HLS), auto-merge best audio
 		if f.ACodec == "none" {
 			formatID = f.FormatID + "+bestaudio/best"
 		}
@@ -298,7 +295,7 @@ func (r *Runner) Probe(targetURL, referer, userAgent string, cookies []messaging
 	}, nil
 }
 
-func (r *Runner) Download(targetURL, formatID, referer, userAgent string, cookies []messaging.CookieEntry, onProgress func(ProgressUpdate)) {
+func (r *Runner) Download(ctx context.Context, targetURL, formatID, referer, userAgent string, cookies []messaging.CookieEntry, onProgress func(ProgressUpdate)) {
 	if r.YtDlpPath == "" {
 		onProgress(ProgressUpdate{Status: "error", Error: "yt-dlp binary not found"})
 		return
@@ -319,13 +316,17 @@ func (r *Runner) Download(targetURL, formatID, referer, userAgent string, cookie
 		"--newline",
 		"--progress",
 		"--no-playlist",
+		"--print", "before_dl:SNATCH_TITLE|%(title)s",
 		"--progress-template", "download:SNATCH|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s",
 		"-f", formatID,
 		"-o", outputTmpl,
 		"--print", "after_move:SNATCH_DONE|%(filepath)s",
 	}
 	if r.FFmpegPath != "" {
-		args = append(args, "--ffmpeg-location", filepath.Dir(r.FFmpegPath), "--merge-output-format", "mp4")
+		args = append(args, "--ffmpeg-location", filepath.Dir(r.FFmpegPath))
+		if !strings.Contains(formatID, "bestaudio") || strings.Contains(formatID, "bestvideo") || strings.Contains(formatID, "+") {
+			args = append(args, "--merge-output-format", "mp4")
+		}
 	}
 	if referer != "" {
 		args = append(args, "--referer", referer)
@@ -338,7 +339,7 @@ func (r *Runner) Download(targetURL, formatID, referer, userAgent string, cookie
 	}
 	args = append(args, targetURL)
 
-	cmd := exec.Command(r.YtDlpPath, args...)
+	cmd := exec.CommandContext(ctx, r.YtDlpPath, args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		onProgress(ProgressUpdate{Status: "error", Error: err.Error()})
@@ -352,26 +353,42 @@ func (r *Runner) Download(targetURL, formatID, referer, userAgent string, cookie
 	}
 
 	var outputPath string
+	var resolvedTitle string
 	var lastErrLine string
 
 	scanner := bufio.NewScanner(stdout)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		switch {
+		case strings.HasPrefix(line, "SNATCH_TITLE|"):
+			t := strings.TrimSpace(strings.TrimPrefix(line, "SNATCH_TITLE|"))
+			if t != "" && t != "NA" {
+				resolvedTitle = t
+				onProgress(ProgressUpdate{Status: "downloading", Title: resolvedTitle, Progress: 1})
+			}
 		case strings.HasPrefix(line, "SNATCH|"):
 			parts := strings.Split(line, "|")
 			if len(parts) >= 4 {
 				pctStr := strings.TrimSpace(strings.TrimSuffix(parts[1], "%"))
 				pct, _ := strconv.ParseFloat(pctStr, 64)
+				spd := strings.TrimSpace(parts[2])
+				if spd == "Unknown B/s" || spd == "NA" {
+					spd = ""
+				}
+				eta := strings.TrimSpace(parts[3])
+				if eta == "Unknown" || eta == "NA" {
+					eta = ""
+				}
 				onProgress(ProgressUpdate{
 					Status:   "downloading",
+					Title:    resolvedTitle,
 					Progress: pct,
-					Speed:    strings.TrimSpace(parts[2]),
-					ETA:      strings.TrimSpace(parts[3]),
+					Speed:    spd,
+					ETA:      eta,
 				})
 			}
 		case strings.HasPrefix(line, "[Merger]"):
-			onProgress(ProgressUpdate{Status: "merging", Progress: 99})
+			onProgress(ProgressUpdate{Status: "merging", Title: resolvedTitle, Progress: 99})
 		case strings.HasPrefix(line, "SNATCH_DONE|"):
 			outputPath = strings.TrimPrefix(line, "SNATCH_DONE|")
 		case strings.HasPrefix(line, "ERROR:"):
@@ -380,18 +397,31 @@ func (r *Runner) Download(targetURL, formatID, referer, userAgent string, cookie
 	}
 
 	if err := cmd.Wait(); err != nil {
+		if ctx.Err() != nil {
+			onProgress(ProgressUpdate{Status: "cancelled", Title: resolvedTitle, Error: "Cancelled"})
+			return
+		}
 		msg := lastErrLine
 		if msg == "" {
 			msg = err.Error()
 		}
-		onProgress(ProgressUpdate{Status: "error", Error: msg})
+		onProgress(ProgressUpdate{Status: "error", Title: resolvedTitle, Error: msg})
 		return
+	}
+
+	var fsize int64
+	if outputPath != "" {
+		if info, err := os.Stat(outputPath); err == nil {
+			fsize = info.Size()
+		}
 	}
 
 	onProgress(ProgressUpdate{
 		Status:     "done",
+		Title:      resolvedTitle,
 		Progress:   100,
 		OutputPath: outputPath,
+		Filesize:   fsize,
 	})
 }
 
@@ -399,15 +429,25 @@ func RevealFile(path string) error {
 	if path == "" {
 		return errors.New("empty path")
 	}
-	if _, err := os.Stat(path); err != nil {
+	info, err := os.Stat(path)
+	if err != nil {
 		return err
 	}
 	switch runtime.GOOS {
 	case "darwin":
+		if info.IsDir() {
+			return exec.Command("open", path).Start()
+		}
 		return exec.Command("open", "-R", path).Start()
 	case "windows":
+		if info.IsDir() {
+			return exec.Command("explorer", path).Start()
+		}
 		return exec.Command("explorer", "/select,"+path).Start()
 	default:
+		if info.IsDir() {
+			return exec.Command("xdg-open", path).Start()
+		}
 		return exec.Command("xdg-open", filepath.Dir(path)).Start()
 	}
 }

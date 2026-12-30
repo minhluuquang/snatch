@@ -1,10 +1,12 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/snatch-app/snatch-helper/internal/messaging"
@@ -12,12 +14,44 @@ import (
 	"github.com/snatch-app/snatch-helper/internal/ytdlp"
 )
 
-const helperVersion = "0.1.0"
+const helperVersion = "0.2.0"
+
+type jobRegistry struct {
+	mu      sync.Mutex
+	cancels map[string]context.CancelFunc
+}
+
+func newJobRegistry() *jobRegistry {
+	return &jobRegistry{cancels: make(map[string]context.CancelFunc)}
+}
+
+func (j *jobRegistry) register(jobID string, cancel context.CancelFunc) {
+	j.mu.Lock()
+	j.cancels[jobID] = cancel
+	j.mu.Unlock()
+}
+
+func (j *jobRegistry) unregister(jobID string) {
+	j.mu.Lock()
+	delete(j.cancels, jobID)
+	j.mu.Unlock()
+}
+
+func (j *jobRegistry) cancel(jobID string) bool {
+	j.mu.Lock()
+	fn, ok := j.cancels[jobID]
+	j.mu.Unlock()
+	if ok {
+		fn()
+	}
+	return ok
+}
 
 func main() {
 	ch := messaging.NewChannel(os.Stdin, os.Stdout)
 	runner := ytdlp.NewRunner()
 	extDir := os.Getenv("SNATCH_EXTENSION_DIR")
+	jobs := newJobRegistry()
 
 	for {
 		req, err := ch.Read()
@@ -33,11 +67,11 @@ func main() {
 			return
 		}
 
-		go handleRequest(ch, runner, extDir, req)
+		go handleRequest(ch, runner, jobs, extDir, req)
 	}
 }
 
-func handleRequest(ch *messaging.Channel, runner *ytdlp.Runner, extDir string, req *messaging.Request) {
+func handleRequest(ch *messaging.Channel, runner *ytdlp.Runner, jobs *jobRegistry, extDir string, req *messaging.Request) {
 	switch req.Action {
 	case "ping":
 		_ = ch.Write(messaging.Response{
@@ -66,6 +100,9 @@ func handleRequest(ch *messaging.Channel, runner *ytdlp.Runner, extDir string, r
 
 	case "download":
 		jobID := fmt.Sprintf("job-%d", time.Now().UnixNano())
+		ctx, cancel := context.WithCancel(context.Background())
+		jobs.register(jobID, cancel)
+
 		_ = ch.Write(messaging.Response{
 			ID:    req.ID,
 			Event: "result",
@@ -73,23 +110,39 @@ func handleRequest(ch *messaging.Channel, runner *ytdlp.Runner, extDir string, r
 			JobID: jobID,
 		})
 
-		runner.Download(req.URL, req.FormatID, req.Referer, req.UserAgent, req.Cookies, func(u ytdlp.ProgressUpdate) {
+		defer func() {
+			cancel()
+			jobs.unregister(jobID)
+		}()
+
+		runner.Download(ctx, req.URL, req.FormatID, req.Referer, req.UserAgent, req.Cookies, func(u ytdlp.ProgressUpdate) {
 			_ = ch.Write(messaging.Response{
 				ID:         req.ID,
 				Event:      "progress",
 				OK:         u.Status != "error",
 				JobID:      jobID,
+				Title:      u.Title,
 				Status:     u.Status,
 				Progress:   u.Progress,
 				Speed:      u.Speed,
 				ETA:        u.ETA,
 				OutputPath: u.OutputPath,
+				Filesize:   u.Filesize,
 				Error:      u.Error,
 			})
 		})
 
+	case "cancel":
+		jobs.cancel(req.JobID)
+		_ = ch.Write(messaging.Response{ID: req.ID, Event: "result", OK: true})
+
 	case "reveal":
-		if err := ytdlp.RevealFile(req.Path); err != nil {
+		target := req.Path
+		if target == "" {
+			target = runner.DownloadDir
+			_ = os.MkdirAll(target, 0o755)
+		}
+		if err := ytdlp.RevealFile(target); err != nil {
 			_ = ch.Write(messaging.Response{ID: req.ID, Event: "error", OK: false, Error: err.Error()})
 			return
 		}

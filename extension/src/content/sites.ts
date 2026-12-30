@@ -2,10 +2,10 @@ export interface ResolvedVideoTarget {
   site: "youtube" | "x" | "generic";
   url: string;
   mediaUrl?: string;
-  labelHint?: string;
+  titleHint?: string;
 }
 
-function cleanYouTubeUrl(rawUrl: string): string | null {
+export function cleanYouTubeUrl(rawUrl: string): string | null {
   try {
     const u = new URL(rawUrl, window.location.origin);
     if (!/(^|\.)youtube\.com$|(^|\.)youtu\.be$/i.test(u.hostname)) return null;
@@ -41,7 +41,7 @@ function cleanYouTubeUrl(rawUrl: string): string | null {
   }
 }
 
-function cleanXStatusUrl(rawUrl: string): string | null {
+export function cleanXStatusUrl(rawUrl: string): string | null {
   try {
     const u = new URL(rawUrl, window.location.origin);
     if (!/(^|\.)(x|twitter)\.com$/i.test(u.hostname)) return null;
@@ -59,8 +59,15 @@ function cleanXStatusUrl(rawUrl: string): string | null {
   }
 }
 
+function cleanPageTitle(): string {
+  return document.title
+    .replace(/\s*[-–—]\s*YouTube$/i, "")
+    .replace(/^\(\d+\)\s*/, "")
+    .replace(/\s*\/\s*X$/i, "")
+    .trim();
+}
+
 function resolveYouTubeVideo(video: HTMLVideoElement): ResolvedVideoTarget | null {
-  // 1. Check if this is an inline hover preview on Home/Feed/Search
   const previewContainer = video.closest(
     "ytd-video-preview, ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer, ytd-reel-video-renderer"
   );
@@ -71,59 +78,66 @@ function resolveYouTubeVideo(video: HTMLVideoElement): ResolvedVideoTarget | nul
     if (link?.href) {
       const cleaned = cleanYouTubeUrl(link.href);
       if (cleaned) {
-        return { site: "youtube", url: cleaned, labelHint: "YouTube" };
+        const titleEl = previewContainer.querySelector("#video-title");
+        return {
+          site: "youtube",
+          url: cleaned,
+          titleHint: titleEl?.textContent?.trim() || "YouTube Video",
+        };
       }
     }
   }
 
-  // 2. Main watch/shorts/live page URL
   const fromLocation = cleanYouTubeUrl(window.location.href);
   if (fromLocation) {
-    return { site: "youtube", url: fromLocation, labelHint: "YouTube" };
+    return {
+      site: "youtube",
+      url: fromLocation,
+      titleHint: cleanPageTitle() || "YouTube Video",
+    };
   }
 
   return null;
 }
 
 function resolveXVideo(video: HTMLVideoElement): ResolvedVideoTarget | null {
-  // 1. If inside a quoted tweet card, prefer the quoted tweet's status link first
   const quoteCard = video.closest('[role="link"]');
   if (quoteCard) {
     const qLinks = quoteCard.querySelectorAll<HTMLAnchorElement>('a[href*="/status/"]');
     for (const a of qLinks) {
       const cleaned = cleanXStatusUrl(a.href);
       if (cleaned) {
-        return { site: "x", url: cleaned, labelHint: "X Video" };
+        const text = quoteCard.querySelector('[data-testid="tweetText"]')?.textContent?.trim();
+        return { site: "x", url: cleaned, titleHint: text?.slice(0, 72) || "X Video" };
       }
     }
   }
 
-  // 2. Standard tweet article (home feed, profile, search, notifications, detail)
   const article = video.closest('article[data-testid="tweet"], article');
   if (article) {
-    // The <time> element inside an <a href=".../status/..."> is always the tweet's own permalink
-    const timeLink = article.querySelector<HTMLAnchorElement>('a[href*="/status/"] time')?.closest("a");
+    const tweetText = article.querySelector('[data-testid="tweetText"]')?.textContent?.trim();
+    const timeLink = article
+      .querySelector<HTMLAnchorElement>('a[href*="/status/"] time')
+      ?.closest("a");
     if (timeLink?.href) {
       const cleaned = cleanXStatusUrl(timeLink.href);
       if (cleaned) {
-        return { site: "x", url: cleaned, labelHint: "X Video" };
+        return { site: "x", url: cleaned, titleHint: tweetText?.slice(0, 72) || "X Video" };
       }
     }
 
-    // Fallback: any status link in the article
     const anyStatus = article.querySelectorAll<HTMLAnchorElement>('a[href*="/status/"]');
     for (const a of anyStatus) {
       const cleaned = cleanXStatusUrl(a.href);
       if (cleaned) {
-        return { site: "x", url: cleaned, labelHint: "X Video" };
+        return { site: "x", url: cleaned, titleHint: tweetText?.slice(0, 72) || "X Video" };
       }
     }
   }
 
-  // 3. Direct tweet / video modal page URL
   const fromLocation = cleanXStatusUrl(window.location.href);
   if (fromLocation) {
-    return { site: "x", url: fromLocation, labelHint: "X Video" };
+    return { site: "x", url: fromLocation, titleHint: cleanPageTitle() || "X Video" };
   }
 
   return null;
@@ -148,5 +162,6 @@ export function resolveVideoTarget(video: HTMLVideoElement): ResolvedVideoTarget
     site: "generic",
     url: window.location.href,
     mediaUrl,
+    titleHint: cleanPageTitle() || "Video",
   };
 }

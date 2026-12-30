@@ -1,6 +1,12 @@
 import {
+  DEFAULT_SETTINGS,
   NATIVE_HOST_NAME,
+  STORAGE_JOBS_KEY,
+  STORAGE_SETTINGS_KEY,
+  STORAGE_UPDATE_KEY,
   UPDATE_MANIFEST_URL,
+  qualityToFormatId,
+  qualityToLabel,
   type CookieEntry,
   type DownloadJob,
   type ExtensionRequest,
@@ -10,12 +16,12 @@ import {
   type ProbeResult,
   type SniffedMedia,
   type UpdateInfo,
+  type UserSettings,
 } from "../shared/protocol";
 
-const STORAGE_JOBS_KEY = "snatch_jobs";
-const STORAGE_UPDATE_KEY = "snatch_update";
 const UPDATE_ALARM_NAME = "snatch_check_update";
 const PROBE_CACHE_TTL_MS = 2 * 60 * 1000;
+const PROGRESS_FLUSH_MS = 120;
 
 let nativePort: chrome.runtime.Port | null = null;
 const pendingRequests = new Map<
@@ -28,6 +34,10 @@ const pendingRequests = new Map<
 
 const probeCache = new Map<string, { at: number; probe: ProbeResult }>();
 const sniffedByTab = new Map<number, SniffedMedia[]>();
+
+// Coalesce high-frequency yt-dlp progress frames so storage writes stay light
+const pendingJobPatches = new Map<string, Partial<DownloadJob> & { id: string }>();
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
 function makeId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -52,23 +62,67 @@ async function saveJobs(jobs: DownloadJob[]): Promise<void> {
   await chrome.storage.local.set({ [STORAGE_JOBS_KEY]: jobs.slice(0, 50) });
 }
 
-async function upsertJob(patch: Partial<DownloadJob> & { id: string }): Promise<void> {
+async function getSettings(): Promise<UserSettings> {
+  const data = await chrome.storage.local.get(STORAGE_SETTINGS_KEY);
+  return {
+    ...DEFAULT_SETTINGS,
+    ...(data[STORAGE_SETTINGS_KEY] as Partial<UserSettings> | undefined),
+  };
+}
+
+async function flushJobPatches(): Promise<void> {
+  if (flushTimer) {
+    clearTimeout(flushTimer);
+    flushTimer = null;
+  }
+  if (pendingJobPatches.size === 0) return;
+
+  const patches = Array.from(pendingJobPatches.values());
+  pendingJobPatches.clear();
+
   const jobs = await getJobs();
-  const idx = jobs.findIndex((j) => j.id === patch.id);
-  if (idx >= 0) {
-    jobs[idx] = { ...jobs[idx], ...patch };
-  } else {
-    jobs.unshift({
-      url: "",
-      title: "Video",
-      formatId: "best",
-      status: "queued",
-      progress: 0,
-      createdAt: Date.now(),
-      ...patch,
-    });
+  for (const patch of patches) {
+    const idx = jobs.findIndex((j) => j.id === patch.id);
+    if (idx >= 0) {
+      const prev = jobs[idx];
+      jobs[idx] = {
+        ...prev,
+        ...patch,
+        title: patch.title ? patch.title : prev.title,
+      };
+    } else {
+      jobs.unshift({
+        url: "",
+        title: "Video",
+        formatId: "best",
+        status: "queued",
+        progress: 0,
+        createdAt: Date.now(),
+        ...patch,
+      });
+    }
   }
   await saveJobs(jobs);
+}
+
+function queueJobPatch(
+  patch: Partial<DownloadJob> & { id: string },
+  immediate = false
+): void {
+  const existing = pendingJobPatches.get(patch.id);
+  pendingJobPatches.set(patch.id, {
+    ...(existing ?? {}),
+    ...patch,
+    title: patch.title || existing?.title,
+  });
+
+  if (immediate) {
+    void flushJobPatches();
+    return;
+  }
+  if (!flushTimer) {
+    flushTimer = setTimeout(() => void flushJobPatches(), PROGRESS_FLUSH_MS);
+  }
 }
 
 function ensureNativePort(): chrome.runtime.Port {
@@ -79,15 +133,26 @@ function ensureNativePort(): chrome.runtime.Port {
 
   port.onMessage.addListener((msg: NativeResponse) => {
     if (msg.event === "progress" && msg.jobId) {
-      void upsertJob({
-        id: msg.jobId,
-        status: msg.status ?? "downloading",
-        progress: msg.progress ?? 0,
-        speed: msg.speed,
-        eta: msg.eta,
-        outputPath: msg.outputPath,
-        error: msg.error,
-      });
+      const status = msg.status ?? "downloading";
+      const isTerminal =
+        status === "done" ||
+        status === "error" ||
+        status === "cancelled" ||
+        status === "merging";
+      queueJobPatch(
+        {
+          id: msg.jobId,
+          title: msg.title,
+          status,
+          progress: msg.progress ?? 0,
+          speed: msg.speed,
+          eta: msg.eta,
+          outputPath: msg.outputPath,
+          filesize: msg.filesize,
+          error: msg.error,
+        },
+        isTerminal || Boolean(msg.title)
+      );
       return;
     }
 
@@ -215,7 +280,7 @@ async function checkForUpdate(): Promise<UpdateInfo> {
     await chrome.storage.local.set({ [STORAGE_UPDATE_KEY]: info });
     await chrome.action.setBadgeText({ text: hasUpdate ? "NEW" : "" });
     if (hasUpdate) {
-      await chrome.action.setBadgeBackgroundColor({ color: "#4F46E5" });
+      await chrome.action.setBadgeBackgroundColor({ color: "#E59A54" });
     }
     return info;
   } catch {
@@ -293,7 +358,6 @@ async function probeWithFallback(
     probeCache.set(targetUrl, { at: Date.now(), probe });
     return probe;
   } catch (primaryErr) {
-    // Fallback to direct media URL or sniffed stream for generic sites
     const fallbackUrl =
       mediaUrl ?? (tabId !== undefined ? sniffedByTab.get(tabId)?.[0]?.url : undefined);
     if (!fallbackUrl || fallbackUrl === targetUrl) {
@@ -327,9 +391,11 @@ chrome.runtime.onMessage.addListener(
           }
 
           case "GET_STATE": {
-            const [helper, jobs, stored] = await Promise.all([
+            await flushJobPatches();
+            const [helper, jobs, settings, stored] = await Promise.all([
               pingHelper(),
               getJobs(),
+              getSettings(),
               chrome.storage.local.get(STORAGE_UPDATE_KEY),
             ]);
             const currentVersion = chrome.runtime.getManifest().version;
@@ -338,7 +404,15 @@ chrome.runtime.onMessage.addListener(
               latestVersion: currentVersion,
               hasUpdate: false,
             };
-            sendResponse({ helper, jobs, update });
+            sendResponse({ helper, jobs, settings, update });
+            return;
+          }
+
+          case "SET_SETTINGS": {
+            const current = await getSettings();
+            const next: UserSettings = { ...current, ...request.settings };
+            await chrome.storage.local.set({ [STORAGE_SETTINGS_KEY]: next });
+            sendResponse({ ok: true, settings: next });
             return;
           }
 
@@ -356,8 +430,13 @@ chrome.runtime.onMessage.addListener(
 
           case "START_DOWNLOAD": {
             const targetUrl = request.url || request.pageUrl || "";
+            const settings = await getSettings();
+            const formatId =
+              request.formatId || qualityToFormatId(settings.defaultQuality);
+            const qualityLabel =
+              request.qualityLabel || qualityToLabel(settings.defaultQuality);
             const cookies = await getCookiesForUrl(targetUrl);
-            const formatId = request.formatId || "bestvideo+bestaudio/best";
+
             const res = await sendNative({
               action: "download",
               url: targetUrl,
@@ -367,25 +446,48 @@ chrome.runtime.onMessage.addListener(
               cookies,
             });
             const jobId = res.jobId ?? makeId();
-            await upsertJob({
-              id: jobId,
-              url: targetUrl,
-              title: request.title ?? "Downloading video...",
-              formatId,
-              status: "downloading",
-              progress: 0,
-            });
+            queueJobPatch(
+              {
+                id: jobId,
+                url: targetUrl,
+                title: request.title || "Preparing download...",
+                formatId,
+                qualityLabel,
+                status: "downloading",
+                progress: 0,
+              },
+              true
+            );
             sendResponse({ ok: true, jobId });
             return;
           }
 
+          case "CANCEL_DOWNLOAD": {
+            await sendNative({ action: "cancel", jobId: request.jobId });
+            queueJobPatch(
+              { id: request.jobId, status: "cancelled", error: "Cancelled" },
+              true
+            );
+            sendResponse({ ok: true });
+            return;
+          }
+
+          case "REMOVE_JOB": {
+            await flushJobPatches();
+            const jobs = await getJobs();
+            await saveJobs(jobs.filter((j) => j.id !== request.jobId));
+            sendResponse({ ok: true });
+            return;
+          }
+
           case "REVEAL_FILE": {
-            await sendNative({ action: "reveal", path: request.path });
+            await sendNative({ action: "reveal", path: request.path ?? "" });
             sendResponse({ ok: true });
             return;
           }
 
           case "CLEAR_COMPLETED": {
+            await flushJobPatches();
             const jobs = await getJobs();
             await saveJobs(
               jobs.filter(
