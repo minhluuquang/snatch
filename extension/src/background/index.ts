@@ -18,6 +18,7 @@ import {
   type UpdateInfo,
   type UserSettings,
 } from "../shared/protocol";
+import { syncToolbarIcon } from "./toolbarIcon";
 
 const UPDATE_ALARM_NAME = "snatch_check_update";
 const PROBE_CACHE_TTL_MS = 2 * 60 * 1000;
@@ -59,7 +60,9 @@ async function getJobs(): Promise<DownloadJob[]> {
 }
 
 async function saveJobs(jobs: DownloadJob[]): Promise<void> {
-  await chrome.storage.local.set({ [STORAGE_JOBS_KEY]: jobs.slice(0, 50) });
+  const trimmed = jobs.slice(0, 50);
+  await chrome.storage.local.set({ [STORAGE_JOBS_KEY]: trimmed });
+  syncToolbarIcon(trimmed);
 }
 
 async function getSettings(): Promise<UserSettings> {

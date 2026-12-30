@@ -2,15 +2,16 @@ import {
   STORAGE_JOBS_KEY,
   type DownloadJob,
   type ProbeResult,
-  type VideoFormat,
 } from "../shared/protocol";
 import { resolveVideoTarget } from "./sites";
 
 const MIN_VIDEO_WIDTH = 200;
 const MIN_VIDEO_HEIGHT = 120;
-const HOVER_GRACE_MS = 220;
+const HOVER_GRACE_MS = 240;
 const SAVED_DISMISS_MS = 4500;
 const RING_CIRCUMFERENCE = 2 * Math.PI * 6.5; // r = 6.5 -> ~40.84
+const COMPACT_WIDTH = 32;
+const EXPANDED_SPLIT_WIDTH = 62;
 
 type PillMode = "idle" | "downloading" | "saved" | "error";
 
@@ -20,34 +21,43 @@ interface OverlayState {
   wrap: HTMLDivElement;
   pill: HTMLDivElement;
   menu: HTMLDivElement;
-  // Idle split controls
-  splitGroup: HTMLDivElement;
+  // Layers for true cross-fade + width morphing (zero display:none snaps)
+  idleLayer: HTMLDivElement;
   quickBtn: HTMLButtonElement;
   chevronBtn: HTMLButtonElement;
-  // Morphing progress controls
-  progressGroup: HTMLDivElement;
+
+  progressLayer: HTMLDivElement;
+  progressInner: HTMLDivElement;
   ringArc: SVGCircleElement;
   progressLabel: HTMLSpanElement;
   cancelBtn: HTMLButtonElement;
-  // Morphing saved controls
-  savedGroup: HTMLDivElement;
+
+  savedLayer: HTMLDivElement;
+  savedInner: HTMLDivElement;
   showBtn: HTMLButtonElement;
-  // Morphing error controls
-  errorGroup: HTMLDivElement;
+
+  errorLayer: HTMLDivElement;
+  errorInner: HTMLDivElement;
   retryBtn: HTMLButtonElement;
 
   mode: PillMode;
-  hovered: boolean;
-  overlayHovered: boolean;
+  videoHovered: boolean;
+  pillHovered: boolean;
   menuOpen: boolean;
   lastUrl: string;
-  lastRequest: { url: string; mediaUrl?: string; title?: string; formatId?: string; qualityLabel?: string } | null;
+  lastRequest: {
+    url: string;
+    mediaUrl?: string;
+    title?: string;
+    formatId?: string;
+    qualityLabel?: string;
+  } | null;
   activeJobId: string | null;
   savedOutputPath: string | null;
   leaveTimer: number | null;
   dismissTimer: number | null;
-  lastX: number;
-  lastY: number;
+  lastRightX: number;
+  lastTopY: number;
   shown: boolean;
 }
 
@@ -81,15 +91,21 @@ const SHADOW_STYLES = `
     all: initial;
   }
   .wrap {
-    position: relative;
+    position: absolute;
+    top: 0;
+    right: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", sans-serif;
     -webkit-font-smoothing: antialiased;
     user-select: none;
     opacity: 0;
-    transform: translateY(-2px) scale(0.96);
+    transform: translateY(-2px) scale(0.92);
+    transform-origin: top right;
     pointer-events: none;
-    transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
-                transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: opacity 200ms cubic-bezier(0.22, 1, 0.36, 1),
+                transform 240ms cubic-bezier(0.32, 0.72, 0, 1);
   }
   .wrap.visible,
   .wrap:focus-within {
@@ -97,27 +113,68 @@ const SHADOW_STYLES = `
     transform: translateY(0) scale(1);
     pointer-events: auto;
   }
+
+  /* Dynamic Island right-anchored morphing capsule */
   .pill {
-    display: inline-flex;
-    align-items: center;
+    position: relative;
     height: 32px;
+    width: ${COMPACT_WIDTH}px;
     border-radius: 999px;
-    background: rgba(22, 21, 20, 0.86);
+    background: rgba(22, 21, 20, 0.88);
     border: 1px solid rgba(245, 243, 239, 0.13);
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.05);
-    backdrop-filter: blur(16px) saturate(140%);
-    -webkit-backdrop-filter: blur(16px) saturate(140%);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    backdrop-filter: blur(18px) saturate(145%);
+    -webkit-backdrop-filter: blur(18px) saturate(145%);
     color: #F5F3EF;
     overflow: hidden;
-    transition: border-color 160ms ease, background 160ms ease;
+    transition: width 320ms cubic-bezier(0.32, 0.72, 0, 1),
+                border-color 220ms ease,
+                box-shadow 260ms ease,
+                background 200ms ease;
   }
   .pill:hover {
-    border-color: rgba(245, 243, 239, 0.22);
+    border-color: rgba(245, 243, 239, 0.24);
   }
-  .split {
+  .pill.mode-downloading {
+    border-color: rgba(229, 154, 84, 0.34);
+    box-shadow: 0 6px 22px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(229, 154, 84, 0.08);
+  }
+  .pill.mode-saved {
+    border-color: rgba(110, 231, 183, 0.38);
+    box-shadow: 0 6px 22px rgba(0, 0, 0, 0.45), 0 0 12px rgba(110, 231, 183, 0.14);
+  }
+  .pill.mode-error {
+    border-color: rgba(248, 113, 113, 0.36);
+  }
+
+  /* Cross-fading morph layers inside the capsule */
+  .layer {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    opacity: 0;
+    transform: scale(0.88);
+    filter: blur(2px);
+    pointer-events: none;
+    transition: opacity 210ms cubic-bezier(0.22, 1, 0.36, 1),
+                transform 260ms cubic-bezier(0.32, 0.72, 0, 1),
+                filter 210ms ease;
+  }
+  .layer.active {
+    opacity: 1;
+    transform: scale(1);
+    filter: blur(0);
+    pointer-events: auto;
+  }
+
+  /* Idle circle -> split pill expansion */
+  .idle-inner {
     display: inline-flex;
     align-items: center;
     height: 100%;
+    flex-direction: row;
   }
   .split-main,
   .split-chev {
@@ -125,55 +182,75 @@ const SHADOW_STYLES = `
     border: none;
     background: transparent;
     color: #F5F3EF;
-    height: 100%;
+    height: 30px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    transition: background 140ms ease, color 140ms ease;
     padding: 0;
+    transition: background 140ms ease, color 140ms ease, width 280ms cubic-bezier(0.32, 0.72, 0, 1), opacity 200ms ease, transform 240ms cubic-bezier(0.32, 0.72, 0, 1);
   }
   .split-main {
-    padding: 0 9px 0 11px;
-    gap: 5px;
-    font-size: 12px;
-    font-weight: 500;
-    letter-spacing: -0.01em;
-  }
-  .split-chev {
-    padding: 0 9px 0 6px;
-    color: #A8A29E;
+    width: 30px;
+    flex-shrink: 0;
   }
   .split-main:hover {
     background: rgba(229, 154, 84, 0.18);
     color: #E59A54;
+  }
+  .split-reveal {
+    display: inline-flex;
+    align-items: center;
+    width: 0;
+    opacity: 0;
+    overflow: hidden;
+    transform: translateX(4px);
+    pointer-events: none;
+    transition: width 300ms cubic-bezier(0.32, 0.72, 0, 1),
+                opacity 200ms ease,
+                transform 260ms cubic-bezier(0.32, 0.72, 0, 1);
+  }
+  .pill.expanded .split-reveal {
+    width: 30px;
+    opacity: 1;
+    transform: translateX(0);
+    pointer-events: auto;
+  }
+  .split-divider {
+    width: 1px;
+    height: 14px;
+    background: rgba(245, 243, 239, 0.13);
+    flex-shrink: 0;
+  }
+  .split-chev {
+    width: 29px;
+    color: #A8A29E;
+    flex-shrink: 0;
   }
   .split-chev:hover,
   .split-chev.open {
     background: rgba(245, 243, 239, 0.09);
     color: #F5F3EF;
   }
-  .split-divider {
-    width: 1px;
-    height: 14px;
-    background: rgba(245, 243, 239, 0.12);
-    flex-shrink: 0;
+  .split-chev svg {
+    transition: transform 220ms cubic-bezier(0.32, 0.72, 0, 1);
   }
-  .state-group {
-    display: none;
+  .split-chev.open svg {
+    transform: rotate(180deg);
+  }
+
+  /* State inner containers (measured for exact dynamic width morph) */
+  .state-inner {
+    display: inline-flex;
     align-items: center;
     gap: 7px;
     height: 100%;
-    padding: 0 10px 0 9px;
+    padding: 0 9px 0 10px;
+    white-space: nowrap;
+    width: max-content;
     font-size: 12px;
     font-weight: 500;
     font-variant-numeric: tabular-nums;
-  }
-  .state-group.active {
-    display: inline-flex;
-  }
-  .split.hidden {
-    display: none;
   }
   .ring-svg {
     width: 16px;
@@ -183,7 +260,7 @@ const SHADOW_STYLES = `
   }
   .ring-track {
     fill: none;
-    stroke: rgba(245, 243, 239, 0.14);
+    stroke: rgba(245, 243, 239, 0.15);
     stroke-width: 2;
   }
   .ring-arc {
@@ -195,7 +272,8 @@ const SHADOW_STYLES = `
   }
   .pct-text {
     color: #F5F3EF;
-    min-width: 30px;
+    min-width: 28px;
+    text-align: left;
   }
   .mini-action {
     appearance: none;
@@ -210,15 +288,15 @@ const SHADOW_STYLES = `
     transition: background 140ms ease, color 140ms ease;
   }
   .mini-action:hover {
-    background: rgba(245, 243, 239, 0.1);
+    background: rgba(245, 243, 239, 0.12);
     color: #F5F3EF;
   }
   .mini-action.accent {
     color: #E59A54;
-    background: rgba(229, 154, 84, 0.14);
+    background: rgba(229, 154, 84, 0.15);
   }
   .mini-action.accent:hover {
-    background: rgba(229, 154, 84, 0.24);
+    background: rgba(229, 154, 84, 0.26);
   }
   .saved-label {
     color: #F5F3EF;
@@ -230,10 +308,10 @@ const SHADOW_STYLES = `
     background: #F87171;
     flex-shrink: 0;
   }
+
+  /* Quality picker popover */
   .menu {
-    position: absolute;
-    top: calc(100% + 8px);
-    right: 0;
+    margin-top: 8px;
     width: 224px;
     max-height: 290px;
     overflow-y: auto;
@@ -241,7 +319,7 @@ const SHADOW_STYLES = `
     border: 1px solid rgba(245, 243, 239, 0.11);
     border-radius: 12px;
     padding: 5px;
-    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.54), inset 0 1px 0 rgba(255, 255, 255, 0.05);
     backdrop-filter: blur(20px) saturate(140%);
     -webkit-backdrop-filter: blur(20px) saturate(140%);
     display: none;
@@ -249,10 +327,10 @@ const SHADOW_STYLES = `
   }
   .menu.open {
     display: block;
-    animation: menuIn 150ms cubic-bezier(0.22, 1, 0.36, 1);
+    animation: menuIn 180ms cubic-bezier(0.32, 0.72, 0, 1);
   }
   @keyframes menuIn {
-    from { opacity: 0; transform: translateY(-4px) scale(0.97); }
+    from { opacity: 0; transform: translateY(-5px) scale(0.96); }
     to   { opacity: 1; transform: translateY(0) scale(1); }
   }
   .menu-title {
@@ -290,9 +368,6 @@ const SHADOW_STYLES = `
   .menu-item:hover {
     background: rgba(229, 154, 84, 0.14);
   }
-  .menu-item:hover .item-label {
-    color: #F5F3EF;
-  }
   .menu-item.best .item-label {
     color: #E59A54;
     font-weight: 550;
@@ -326,18 +401,38 @@ const SHADOW_STYLES = `
   }
 `;
 
-function syncWrapVisibility(ov: OverlayState): void {
+function syncPillMorph(ov: OverlayState): void {
   const shouldShow =
-    ov.hovered || ov.overlayHovered || ov.menuOpen || ov.mode !== "idle";
+    ov.videoHovered || ov.pillHovered || ov.menuOpen || ov.mode !== "idle";
   ov.wrap.classList.toggle("visible", shouldShow);
+
+  const isExpandedIdle = ov.mode === "idle" && (ov.pillHovered || ov.menuOpen);
+  ov.pill.classList.toggle("expanded", isExpandedIdle);
+  ov.pill.classList.toggle("mode-downloading", ov.mode === "downloading");
+  ov.pill.classList.toggle("mode-saved", ov.mode === "saved");
+  ov.pill.classList.toggle("mode-error", ov.mode === "error");
+
+  ov.idleLayer.classList.toggle("active", ov.mode === "idle");
+  ov.progressLayer.classList.toggle("active", ov.mode === "downloading");
+  ov.savedLayer.classList.toggle("active", ov.mode === "saved");
+  ov.errorLayer.classList.toggle("active", ov.mode === "error");
+
+  let targetWidth = COMPACT_WIDTH;
+  if (ov.mode === "idle") {
+    targetWidth = isExpandedIdle ? EXPANDED_SPLIT_WIDTH : COMPACT_WIDTH;
+  } else if (ov.mode === "downloading") {
+    targetWidth = Math.max(88, Math.ceil(ov.progressInner.scrollWidth) + 2);
+  } else if (ov.mode === "saved") {
+    targetWidth = Math.max(92, Math.ceil(ov.savedInner.scrollWidth) + 2);
+  } else if (ov.mode === "error") {
+    targetWidth = Math.max(96, Math.ceil(ov.errorInner.scrollWidth) + 2);
+  }
+
+  ov.pill.style.width = `${targetWidth}px`;
 }
 
 function setMode(ov: OverlayState, mode: PillMode): void {
   ov.mode = mode;
-  ov.splitGroup.classList.toggle("hidden", mode !== "idle");
-  ov.progressGroup.classList.toggle("active", mode === "downloading");
-  ov.savedGroup.classList.toggle("active", mode === "saved");
-  ov.errorGroup.classList.toggle("active", mode === "error");
 
   if (ov.dismissTimer !== null) {
     window.clearTimeout(ov.dismissTimer);
@@ -347,15 +442,14 @@ function setMode(ov: OverlayState, mode: PillMode): void {
   if (mode === "saved") {
     scheduleSavedDismiss(ov);
   }
-  syncWrapVisibility(ov);
-  scheduleReposition();
+  syncPillMorph(ov);
 }
 
 function scheduleSavedDismiss(ov: OverlayState): void {
   if (ov.dismissTimer !== null) window.clearTimeout(ov.dismissTimer);
   ov.dismissTimer = window.setTimeout(() => {
     ov.dismissTimer = null;
-    if (ov.mode === "saved" && !ov.overlayHovered) {
+    if (ov.mode === "saved" && !ov.pillHovered) {
       ov.savedOutputPath = null;
       setMode(ov, "idle");
     }
@@ -387,8 +481,11 @@ function updateProgressVisual(ov: OverlayState, job: DownloadJob): void {
   const pct = Math.max(0, Math.min(100, job.progress || 0));
   const offset = RING_CIRCUMFERENCE * (1 - pct / 100);
   ov.ringArc.style.strokeDashoffset = `${offset.toFixed(2)}`;
-  ov.progressLabel.textContent =
-    job.status === "merging" ? "Merging" : `${Math.round(pct)}%`;
+  const nextLabel = job.status === "merging" ? "Merging" : `${Math.round(pct)}%`;
+  if (ov.progressLabel.textContent !== nextLabel) {
+    ov.progressLabel.textContent = nextLabel;
+    syncPillMorph(ov);
+  }
 }
 
 function ensureStorageListener(): void {
@@ -453,7 +550,7 @@ function closeMenu(ov: OverlayState): void {
   ov.menuOpen = false;
   ov.menu.classList.remove("open");
   ov.chevronBtn.classList.remove("open");
-  syncWrapVisibility(ov);
+  syncPillMorph(ov);
 }
 
 function renderQualityMenu(
@@ -525,7 +622,7 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
   const host = document.createElement("div");
   host.setAttribute("data-snatch-overlay", "true");
   host.style.cssText =
-    "position:fixed;top:0;left:0;z-index:2147483647;pointer-events:none;will-change:transform;display:none;";
+    "position:fixed;top:0;left:0;width:0;height:0;z-index:2147483647;pointer-events:none;will-change:transform;display:none;";
 
   const shadow = host.attachShadow({ mode: "open" });
 
@@ -539,9 +636,12 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
   const pill = document.createElement("div");
   pill.className = "pill";
 
-  // 1. Idle split pill: [ ↓ | ▾ ]
-  const splitGroup = document.createElement("div");
-  splitGroup.className = "split";
+  // Layer 1: Idle circle -> expands leftward to [ ↓ | ▾ ]
+  const idleLayer = document.createElement("div");
+  idleLayer.className = "layer active";
+
+  const idleInner = document.createElement("div");
+  idleInner.className = "idle-inner";
 
   const quickBtn = document.createElement("button");
   quickBtn.type = "button";
@@ -550,9 +650,12 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
   quickBtn.setAttribute("aria-label", "Snatch video");
   quickBtn.innerHTML = `
     <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path d="M8 2.25v7.5m0 0L4.75 6.5M8 9.75l3.25-3.25M3 13h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M8 2.25v7.5m0 0L4.75 6.5M8 9.75l3.25-3.25M3 13h10" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
     </svg>
   `;
+
+  const splitReveal = document.createElement("div");
+  splitReveal.className = "split-reveal";
 
   const divider = document.createElement("span");
   divider.className = "split-divider";
@@ -568,18 +671,22 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
     </svg>
   `;
 
-  splitGroup.append(quickBtn, divider, chevronBtn);
+  splitReveal.append(divider, chevronBtn);
+  idleInner.append(quickBtn, splitReveal);
+  idleLayer.appendChild(idleInner);
 
-  // 2. Morphing progress state
-  const progressGroup = document.createElement("div");
-  progressGroup.className = "state-group";
-  progressGroup.innerHTML = `
+  // Layer 2: Morphing Progress [ ◔ 42% × ]
+  const progressLayer = document.createElement("div");
+  progressLayer.className = "layer";
+  const progressInner = document.createElement("div");
+  progressInner.className = "state-inner";
+  progressInner.innerHTML = `
     <svg class="ring-svg" viewBox="0 0 16 16" aria-hidden="true">
       <circle class="ring-track" cx="8" cy="8" r="6.5"></circle>
       <circle class="ring-arc" cx="8" cy="8" r="6.5" stroke-dasharray="${RING_CIRCUMFERENCE.toFixed(2)}" stroke-dashoffset="${RING_CIRCUMFERENCE.toFixed(2)}"></circle>
     </svg>
   `;
-  const ringArc = progressGroup.querySelector<SVGCircleElement>(".ring-arc")!;
+  const ringArc = progressInner.querySelector<SVGCircleElement>(".ring-arc")!;
   const progressLabel = document.createElement("span");
   progressLabel.className = "pct-text";
   progressLabel.textContent = "0%";
@@ -589,12 +696,15 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
   cancelBtn.title = "Cancel download";
   cancelBtn.setAttribute("aria-label", "Cancel download");
   cancelBtn.textContent = "×";
-  progressGroup.append(progressLabel, cancelBtn);
+  progressInner.append(progressLabel, cancelBtn);
+  progressLayer.appendChild(progressInner);
 
-  // 3. Morphing saved state
-  const savedGroup = document.createElement("div");
-  savedGroup.className = "state-group";
-  savedGroup.innerHTML = `
+  // Layer 3: Morphing Saved [ ✓ Saved Show ]
+  const savedLayer = document.createElement("div");
+  savedLayer.className = "layer";
+  const savedInner = document.createElement("div");
+  savedInner.className = "state-inner";
+  savedInner.innerHTML = `
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
       <path d="M3.5 8.5l3 3 6-6.5" stroke="#6EE7B7" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
     </svg>
@@ -604,19 +714,23 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
   showBtn.type = "button";
   showBtn.className = "mini-action accent";
   showBtn.textContent = "Show";
-  savedGroup.appendChild(showBtn);
+  savedInner.appendChild(showBtn);
+  savedLayer.appendChild(savedInner);
 
-  // 4. Morphing error state
-  const errorGroup = document.createElement("div");
-  errorGroup.className = "state-group";
-  errorGroup.innerHTML = `<span class="err-dot"></span><span>Failed</span>`;
+  // Layer 4: Morphing Error [ ● Failed Retry ]
+  const errorLayer = document.createElement("div");
+  errorLayer.className = "layer";
+  const errorInner = document.createElement("div");
+  errorInner.className = "state-inner";
+  errorInner.innerHTML = `<span class="err-dot"></span><span>Failed</span>`;
   const retryBtn = document.createElement("button");
   retryBtn.type = "button";
   retryBtn.className = "mini-action accent";
   retryBtn.textContent = "Retry";
-  errorGroup.appendChild(retryBtn);
+  errorInner.appendChild(retryBtn);
+  errorLayer.appendChild(errorInner);
 
-  pill.append(splitGroup, progressGroup, savedGroup, errorGroup);
+  pill.append(idleLayer, progressLayer, savedLayer, errorLayer);
 
   const menu = document.createElement("div");
   menu.className = "menu";
@@ -632,20 +746,23 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
     wrap,
     pill,
     menu,
-    splitGroup,
+    idleLayer,
     quickBtn,
     chevronBtn,
-    progressGroup,
+    progressLayer,
+    progressInner,
     ringArc,
     progressLabel,
     cancelBtn,
-    savedGroup,
+    savedLayer,
+    savedInner,
     showBtn,
-    errorGroup,
+    errorLayer,
+    errorInner,
     retryBtn,
     mode: "idle",
-    hovered: false,
-    overlayHovered: false,
+    videoHovered: false,
+    pillHovered: false,
     menuOpen: false,
     lastUrl: "",
     lastRequest: null,
@@ -653,13 +770,13 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
     savedOutputPath: null,
     leaveTimer: null,
     dismissTimer: null,
-    lastX: -9999,
-    lastY: -9999,
+    lastRightX: -9999,
+    lastTopY: -9999,
     shown: false,
   };
 
   wrap.addEventListener("pointerenter", () => {
-    ov.overlayHovered = true;
+    ov.pillHovered = true;
     if (ov.leaveTimer !== null) {
       window.clearTimeout(ov.leaveTimer);
       ov.leaveTimer = null;
@@ -668,18 +785,30 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
       window.clearTimeout(ov.dismissTimer);
       ov.dismissTimer = null;
     }
-    syncWrapVisibility(ov);
+    syncPillMorph(ov);
   });
 
   wrap.addEventListener("pointerleave", () => {
-    ov.overlayHovered = false;
+    ov.pillHovered = false;
     if (ov.mode === "saved") {
       scheduleSavedDismiss(ov);
     }
-    syncWrapVisibility(ov);
+    syncPillMorph(ov);
   });
 
-  // Left side of split pill: 1-click instant download
+  wrap.addEventListener("focusin", () => {
+    ov.pillHovered = true;
+    syncPillMorph(ov);
+  });
+
+  wrap.addEventListener("focusout", () => {
+    if (!wrap.matches(":focus-within")) {
+      ov.pillHovered = false;
+      syncPillMorph(ov);
+    }
+  });
+
+  // Left side: 1-click instant download
   quickBtn.addEventListener("click", (ev) => {
     ev.stopPropagation();
     ev.preventDefault();
@@ -692,7 +821,7 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
     });
   });
 
-  // Right side of split pill: open scannable quality picker
+  // Right side: open scannable quality picker
   chevronBtn.addEventListener("click", async (ev) => {
     ev.stopPropagation();
     ev.preventDefault();
@@ -711,7 +840,7 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
     ov.menuOpen = true;
     ov.menu.classList.add("open");
     ov.chevronBtn.classList.add("open");
-    syncWrapVisibility(ov);
+    syncPillMorph(ov);
     ov.menu.innerHTML = `<div class="menu-status"><span class="spinner"></span><span>Loading formats…</span></div>`;
 
     try {
@@ -805,7 +934,6 @@ function repositionVisibleOverlays(): void {
       continue;
     }
 
-    // If video is neither visible in viewport nor actively downloading, hide without layout math
     if (!visibleVideos.has(video) && ov.mode === "idle" && !ov.menuOpen) {
       if (ov.shown) {
         ov.host.style.display = "none";
@@ -833,7 +961,6 @@ function repositionVisibleOverlays(): void {
       continue;
     }
 
-    // Reset menu if SPA (YouTube) swapped video URL underneath the same <video>
     if (ov.menuOpen && ov.lastUrl) {
       const currentUrl = resolveVideoTarget(video).url;
       if (currentUrl !== ov.lastUrl) {
@@ -851,14 +978,14 @@ function repositionVisibleOverlays(): void {
       ov.shown = true;
     }
 
-    const pillWidth = ov.pill.offsetWidth || 64;
-    const x = Math.round(Math.max(10, Math.min(vw - pillWidth - 10, rect.right - pillWidth - 12)));
-    const y = Math.round(Math.max(10, Math.min(vh - 44, rect.top + 12)));
+    // Anchor strictly to the top-right edge of the video so leftward morphs NEVER shift right!
+    const rightX = Math.round(Math.max(48, Math.min(vw - 12, rect.right - 12)));
+    const topY = Math.round(Math.max(10, Math.min(vh - 44, rect.top + 12)));
 
-    if (x !== ov.lastX || y !== ov.lastY) {
-      ov.lastX = x;
-      ov.lastY = y;
-      ov.host.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    if (rightX !== ov.lastRightX || topY !== ov.lastTopY) {
+      ov.lastRightX = rightX;
+      ov.lastTopY = topY;
+      ov.host.style.transform = `translate3d(${rightX}px, ${topY}px, 0)`;
     }
   }
 }
@@ -890,18 +1017,18 @@ function evaluatePointerHover(): void {
         window.clearTimeout(ov.leaveTimer);
         ov.leaveTimer = null;
       }
-      if (!ov.hovered) {
-        ov.hovered = true;
-        syncWrapVisibility(ov);
+      if (!ov.videoHovered) {
+        ov.videoHovered = true;
+        syncPillMorph(ov);
       }
       scheduleReposition();
     } else {
       const ov = overlays.get(video);
-      if (ov && ov.hovered && ov.leaveTimer === null) {
+      if (ov && ov.videoHovered && ov.leaveTimer === null) {
         ov.leaveTimer = window.setTimeout(() => {
           ov.leaveTimer = null;
-          ov.hovered = false;
-          syncWrapVisibility(ov);
+          ov.videoHovered = false;
+          syncPillMorph(ov);
         }, HOVER_GRACE_MS);
       }
     }
@@ -914,14 +1041,13 @@ const intersectionObserver = new IntersectionObserver(
       const video = entry.target as HTMLVideoElement;
       if (entry.isIntersecting) {
         visibleVideos.add(video);
-        // Ensure a lightweight overlay exists for visible videos (invisible until hover/focus)
         getOrCreateOverlay(video);
       } else {
         visibleVideos.delete(video);
         const ov = overlays.get(video);
-        if (ov && ov.hovered) {
-          ov.hovered = false;
-          syncWrapVisibility(ov);
+        if (ov && ov.videoHovered) {
+          ov.videoHovered = false;
+          syncPillMorph(ov);
         }
       }
     }
@@ -967,7 +1093,6 @@ function inspectNodeForVideos(node: Node, add: boolean): void {
   }
 }
 
-// Targeted MutationObserver: inspects ONLY added/removed subtrees (zero whole-DOM scans!)
 const mutationObserver = new MutationObserver((records) => {
   for (let i = 0; i < records.length; i++) {
     const r = records[i];
@@ -982,7 +1107,6 @@ const mutationObserver = new MutationObserver((records) => {
 
 mutationObserver.observe(document.documentElement, { childList: true, subtree: true });
 
-// Passive, rAF-throttled listeners -> zero scroll jank
 window.addEventListener(
   "pointermove",
   (ev) => {
@@ -1023,5 +1147,4 @@ window.addEventListener("yt-navigate-finish", () => {
   scheduleReposition();
 });
 
-// Initial one-time scan for videos already in DOM
 document.querySelectorAll("video").forEach(trackVideo);

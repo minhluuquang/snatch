@@ -316,7 +316,7 @@ func (r *Runner) Download(ctx context.Context, targetURL, formatID, referer, use
 		"--newline",
 		"--progress",
 		"--no-playlist",
-		"--print", "before_dl:SNATCH_TITLE|%(title)s",
+		"--print", "before_dl:SNATCH_META|%(title)s|%(format_id)s",
 		"--progress-template", "download:SNATCH|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s",
 		"-f", formatID,
 		"-o", outputTmpl,
@@ -356,21 +356,71 @@ func (r *Runner) Download(ctx context.Context, targetURL, formatID, referer, use
 	var resolvedTitle string
 	var lastErrLine string
 
+	// Normalize multi-stream (video + audio + merge) into a single monotonic 0..100% curve
+	isMultiStream := strings.Contains(formatID, "+")
+	streamIndex := 0
+	lastStreamPct := -1.0
+	maxUnifiedPct := 0.0
+
+	clampMonotonic := func(p float64) float64 {
+		if p < maxUnifiedPct {
+			return maxUnifiedPct
+		}
+		if p > 99.0 {
+			p = 99.0
+		}
+		maxUnifiedPct = p
+		return p
+	}
+
 	scanner := bufio.NewScanner(stdout)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		switch {
-		case strings.HasPrefix(line, "SNATCH_TITLE|"):
-			t := strings.TrimSpace(strings.TrimPrefix(line, "SNATCH_TITLE|"))
-			if t != "" && t != "NA" {
-				resolvedTitle = t
-				onProgress(ProgressUpdate{Status: "downloading", Title: resolvedTitle, Progress: 1})
+		case strings.HasPrefix(line, "SNATCH_META|"):
+			parts := strings.SplitN(line, "|", 3)
+			if len(parts) >= 2 {
+				t := strings.TrimSpace(parts[1])
+				if t != "" && t != "NA" {
+					resolvedTitle = t
+				}
 			}
+			if len(parts) >= 3 {
+				resolvedFmt := strings.TrimSpace(parts[2])
+				isMultiStream = strings.Contains(resolvedFmt, "+")
+			}
+			onProgress(ProgressUpdate{Status: "downloading", Title: resolvedTitle, Progress: clampMonotonic(1)})
+
+		case strings.HasPrefix(line, "[download] Destination:"):
+			streamIndex++
+			lastStreamPct = -1.0
+
 		case strings.HasPrefix(line, "SNATCH|"):
 			parts := strings.Split(line, "|")
 			if len(parts) >= 4 {
 				pctStr := strings.TrimSpace(strings.TrimSuffix(parts[1], "%"))
-				pct, _ := strconv.ParseFloat(pctStr, 64)
+				rawPct, err := strconv.ParseFloat(pctStr, 64)
+				if err != nil {
+					continue
+				}
+				// Fallback detection if yt-dlp started a 2nd stream without printing Destination
+				if lastStreamPct >= 80 && rawPct < 20 {
+					streamIndex++
+					isMultiStream = true
+				}
+				lastStreamPct = rawPct
+
+				var unified float64
+				if !isMultiStream {
+					unified = rawPct * 0.98
+				} else if streamIndex <= 1 {
+					// Stream 1 (video): 0% -> 85%
+					unified = rawPct * 0.85
+				} else {
+					// Stream 2 (audio): 85% -> 96%
+					unified = 85.0 + rawPct*0.11
+				}
+
 				spd := strings.TrimSpace(parts[2])
 				if spd == "Unknown B/s" || spd == "NA" {
 					spd = ""
@@ -382,15 +432,22 @@ func (r *Runner) Download(ctx context.Context, targetURL, formatID, referer, use
 				onProgress(ProgressUpdate{
 					Status:   "downloading",
 					Title:    resolvedTitle,
-					Progress: pct,
+					Progress: clampMonotonic(unified),
 					Speed:    spd,
 					ETA:      eta,
 				})
 			}
-		case strings.HasPrefix(line, "[Merger]"):
-			onProgress(ProgressUpdate{Status: "merging", Title: resolvedTitle, Progress: 99})
+
+		case strings.HasPrefix(line, "[Merger]") || strings.HasPrefix(line, "[Fixup"):
+			onProgress(ProgressUpdate{
+				Status:   "merging",
+				Title:    resolvedTitle,
+				Progress: clampMonotonic(97.5),
+			})
+
 		case strings.HasPrefix(line, "SNATCH_DONE|"):
 			outputPath = strings.TrimPrefix(line, "SNATCH_DONE|")
+
 		case strings.HasPrefix(line, "ERROR:"):
 			lastErrLine = line
 		}
