@@ -1,4 +1,4 @@
-.PHONY: all build-extension build-helper build-dmg install-host test clean pack-release
+.PHONY: all build-extension build-helper build-dmg release-macos install-host test clean pack-release
 
 UNAME_S := $(shell uname -s)
 
@@ -20,6 +20,12 @@ endif
 build-dmg: build-extension
 	chmod +x scripts/build-macos-dmg.sh scripts/render-dmg-bg.swift
 	./scripts/build-macos-dmg.sh
+
+# Fast local macOS DMG build & direct upload (skip GitHub macOS runner queue)
+release-macos:
+	@test -n "$(TAG)" || (echo "Usage: TAG=v0.5.0 make release-macos" && exit 1)
+	SNATCH_VERSION="$(TAG:v%=%)" $(MAKE) build-dmg
+	gh release upload "$(TAG)" release/Snatch-Setup-macOS.dmg --clobber
 
 install-host: build-helper
 	chmod +x scripts/install-native-host.sh
