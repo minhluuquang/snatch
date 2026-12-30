@@ -1,0 +1,357 @@
+import {
+  NATIVE_HOST_NAME,
+  UPDATE_MANIFEST_URL,
+  type DownloadJob,
+  type ExtensionRequest,
+  type HelperStatus,
+  type NativeRequest,
+  type NativeResponse,
+  type ProbeResult,
+  type SniffedMedia,
+  type UpdateInfo,
+} from "../shared/protocol";
+
+const STORAGE_JOBS_KEY = "snatch_jobs";
+const STORAGE_UPDATE_KEY = "snatch_update";
+const UPDATE_ALARM_NAME = "snatch_check_update";
+
+let nativePort: chrome.runtime.Port | null = null;
+const pendingRequests = new Map<
+  string,
+  {
+    resolve: (res: NativeResponse) => void;
+    reject: (err: Error) => void;
+  }
+>();
+
+// Per-tab passive media URL sniffer (fallback when a site uses raw video/HLS URLs)
+const sniffedByTab = new Map<number, SniffedMedia[]>();
+
+function makeId(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function compareSemver(a: string, b: string): number {
+  const pa = a.replace(/^v/, "").split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = b.replace(/^v/, "").split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+async function getJobs(): Promise<DownloadJob[]> {
+  const data = await chrome.storage.local.get(STORAGE_JOBS_KEY);
+  return (data[STORAGE_JOBS_KEY] as DownloadJob[] | undefined) ?? [];
+}
+
+async function saveJobs(jobs: DownloadJob[]): Promise<void> {
+  await chrome.storage.local.set({ [STORAGE_JOBS_KEY]: jobs.slice(0, 50) });
+}
+
+async function upsertJob(patch: Partial<DownloadJob> & { id: string }): Promise<void> {
+  const jobs = await getJobs();
+  const idx = jobs.findIndex((j) => j.id === patch.id);
+  if (idx >= 0) {
+    jobs[idx] = { ...jobs[idx], ...patch };
+  } else {
+    jobs.unshift({
+      url: "",
+      title: "Video",
+      formatId: "best",
+      status: "queued",
+      progress: 0,
+      createdAt: Date.now(),
+      ...patch,
+    });
+  }
+  await saveJobs(jobs);
+}
+
+function ensureNativePort(): chrome.runtime.Port {
+  if (nativePort) return nativePort;
+
+  const port = chrome.runtime.connectNative(NATIVE_HOST_NAME);
+  nativePort = port;
+
+  port.onMessage.addListener((msg: NativeResponse) => {
+    if (msg.event === "progress" && msg.jobId) {
+      void upsertJob({
+        id: msg.jobId,
+        status: msg.status ?? "downloading",
+        progress: msg.progress ?? 0,
+        speed: msg.speed,
+        eta: msg.eta,
+        outputPath: msg.outputPath,
+        error: msg.error,
+      });
+      return;
+    }
+
+    const pending = pendingRequests.get(msg.id);
+    if (!pending) return;
+    pendingRequests.delete(msg.id);
+
+    if (msg.event === "error" || msg.ok === false) {
+      pending.reject(new Error(msg.error ?? "Helper returned an error"));
+    } else {
+      pending.resolve(msg);
+    }
+  });
+
+  port.onDisconnect.addListener(() => {
+    const errMsg =
+      chrome.runtime.lastError?.message ?? "Disconnected from Snatch helper";
+    nativePort = null;
+    for (const [, p] of pendingRequests) {
+      p.reject(new Error(errMsg));
+    }
+    pendingRequests.clear();
+  });
+
+  return port;
+}
+
+function sendNative(req: Omit<NativeRequest, "id">): Promise<NativeResponse> {
+  return new Promise((resolve, reject) => {
+    try {
+      const port = ensureNativePort();
+      const id = makeId();
+      pendingRequests.set(id, { resolve, reject });
+      port.postMessage({ ...req, id } satisfies NativeRequest);
+    } catch (err) {
+      reject(err instanceof Error ? err : new Error(String(err)));
+    }
+  });
+}
+
+async function getCookieHeaderForUrl(url: string): Promise<string | undefined> {
+  try {
+    const cookies = await chrome.cookies.getAll({ url });
+    if (!cookies.length) return undefined;
+    return cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+  } catch {
+    return undefined;
+  }
+}
+
+async function pingHelper(): Promise<HelperStatus> {
+  try {
+    const res = await sendNative({ action: "ping" });
+    return {
+      connected: true,
+      helperVersion: res.helperVersion,
+      ytdlpVersion: res.ytdlpVersion,
+      ffmpegFound: res.ffmpegFound,
+      extensionDir: res.extensionDir,
+    };
+  } catch (err) {
+    return {
+      connected: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+async function checkForUpdate(): Promise<UpdateInfo> {
+  const currentVersion = chrome.runtime.getManifest().version;
+  const fallback: UpdateInfo = {
+    currentVersion,
+    latestVersion: currentVersion,
+    hasUpdate: false,
+  };
+
+  // Skip network call while placeholder URL is still configured
+  if (UPDATE_MANIFEST_URL.includes("example.com")) {
+    await chrome.storage.local.set({ [STORAGE_UPDATE_KEY]: fallback });
+    return fallback;
+  }
+
+  try {
+    const res = await fetch(UPDATE_MANIFEST_URL, { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = (await res.json()) as {
+      version: string;
+      downloadUrl: string;
+      sha256: string;
+      notes?: string;
+    };
+    const hasUpdate = compareSemver(data.version, currentVersion) > 0;
+    const info: UpdateInfo = {
+      currentVersion,
+      latestVersion: data.version,
+      hasUpdate,
+      downloadUrl: data.downloadUrl,
+      sha256: data.sha256,
+      notes: data.notes,
+    };
+    await chrome.storage.local.set({ [STORAGE_UPDATE_KEY]: info });
+    await chrome.action.setBadgeText({ text: hasUpdate ? "NEW" : "" });
+    if (hasUpdate) {
+      await chrome.action.setBadgeBackgroundColor({ color: "#4F46E5" });
+    }
+    return info;
+  } catch {
+    return fallback;
+  }
+}
+
+// Sniff direct media / HLS / DASH URLs as a passive helper for generic sites
+chrome.webRequest.onHeadersReceived.addListener(
+  (details) => {
+    if (details.tabId < 0) return;
+    const ct =
+      details.responseHeaders
+        ?.find((h) => h.name.toLowerCase() === "content-type")
+        ?.value?.toLowerCase() ?? "";
+    const url = details.url;
+    const isMedia =
+      ct.startsWith("video/") ||
+      ct.includes("mpegurl") ||
+      ct.includes("dash+xml") ||
+      /\.(mp4|webm|m3u8|mpd)(\?|$)/i.test(url);
+
+    if (!isMedia) return;
+    const list = sniffedByTab.get(details.tabId) ?? [];
+    if (!list.some((item) => item.url === url)) {
+      list.unshift({ url, mimeType: ct, tabId: details.tabId, detectedAt: Date.now() });
+      sniffedByTab.set(details.tabId, list.slice(0, 20));
+    }
+  },
+  { urls: ["http://*/*", "https://*/*"] },
+  ["responseHeaders"]
+);
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  sniffedByTab.delete(tabId);
+});
+
+chrome.runtime.onInstalled.addListener((details) => {
+  chrome.alarms.create(UPDATE_ALARM_NAME, { periodInMinutes: 360 });
+  if (details.reason === "install") {
+    void chrome.tabs.create({ url: chrome.runtime.getURL("src/welcome/index.html") });
+  }
+});
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === UPDATE_ALARM_NAME) {
+    void checkForUpdate();
+  }
+});
+
+chrome.runtime.onMessage.addListener(
+  (request: ExtensionRequest, sender, sendResponse) => {
+    void (async () => {
+      try {
+        switch (request.type) {
+          case "PING_HELPER": {
+            sendResponse(await pingHelper());
+            return;
+          }
+
+          case "GET_STATE": {
+            const [helper, jobs, stored] = await Promise.all([
+              pingHelper(),
+              getJobs(),
+              chrome.storage.local.get(STORAGE_UPDATE_KEY),
+            ]);
+            const currentVersion = chrome.runtime.getManifest().version;
+            const update = (stored[STORAGE_UPDATE_KEY] as UpdateInfo | undefined) ?? {
+              currentVersion,
+              latestVersion: currentVersion,
+              hasUpdate: false,
+            };
+            sendResponse({ helper, jobs, update });
+            return;
+          }
+
+          case "PROBE_VIDEO": {
+            const targetUrl = request.pageUrl || request.url;
+            const cookies = await getCookieHeaderForUrl(targetUrl);
+            const res = await sendNative({
+              action: "probe",
+              url: targetUrl,
+              referer: request.pageUrl,
+              cookies,
+            });
+            const probe: ProbeResult = res.probe ?? {
+              title: "Video",
+              webpageUrl: targetUrl,
+              formats: [],
+            };
+            sendResponse({ ok: true, probe });
+            return;
+          }
+
+          case "START_DOWNLOAD": {
+            const targetUrl = request.pageUrl || request.url;
+            const cookies = await getCookieHeaderForUrl(targetUrl);
+            const formatId = request.formatId || "bestvideo+bestaudio/best";
+            const res = await sendNative({
+              action: "download",
+              url: targetUrl,
+              formatId,
+              referer: request.pageUrl,
+              cookies,
+            });
+            const jobId = res.jobId ?? makeId();
+            await upsertJob({
+              id: jobId,
+              url: targetUrl,
+              title: request.title ?? "Downloading video...",
+              formatId,
+              status: "downloading",
+              progress: 0,
+            });
+            sendResponse({ ok: true, jobId });
+            return;
+          }
+
+          case "CLEAR_COMPLETED": {
+            const jobs = await getJobs();
+            await saveJobs(
+              jobs.filter((j) => j.status === "queued" || j.status === "downloading" || j.status === "merging")
+            );
+            sendResponse({ ok: true });
+            return;
+          }
+
+          case "CHECK_UPDATE": {
+            sendResponse(await checkForUpdate());
+            return;
+          }
+
+          case "APPLY_UPDATE": {
+            const stored = await chrome.storage.local.get(STORAGE_UPDATE_KEY);
+            const info = stored[STORAGE_UPDATE_KEY] as UpdateInfo | undefined;
+            if (!info?.downloadUrl) {
+              throw new Error("No update package available");
+            }
+            await sendNative({
+              action: "update_extension",
+              downloadUrl: info.downloadUrl,
+              sha256: info.sha256,
+            });
+            sendResponse({ ok: true, reloading: true });
+            setTimeout(() => chrome.runtime.reload(), 250);
+            return;
+          }
+
+          case "UPDATE_YTDLP": {
+            const res = await sendNative({ action: "update_ytdlp" });
+            sendResponse({ ok: true, ytdlpVersion: res.ytdlpVersion });
+            return;
+          }
+        }
+      } catch (err) {
+        sendResponse({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    })();
+
+    return true;
+  }
+);

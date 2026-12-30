@@ -1,0 +1,12 @@
+# Dependencies & builds
+extension/node_modules/
+extension/dist/
+bin/
+release/
+
+# Private signing key (NEVER commit)
+certs/*.pem
+
+# OS / editor noise
+.DS_Store
+*.log
