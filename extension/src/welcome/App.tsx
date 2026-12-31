@@ -107,9 +107,9 @@ export function App() {
             <span className="dot" />
             <span>
               {status === null
-                ? "Checking helper…"
+                ? "Checking…"
                 : status.connected
-                  ? `Ready · yt-dlp ${status.ytdlpVersion ?? "ok"}`
+                  ? "Ready"
                   : "Helper offline"}
             </span>
           </div>
@@ -161,10 +161,6 @@ export function App() {
               }}
             >
               <div className={`demo-layer ${demoState === "idle" ? "active" : ""}`}>
-                <div className="demo-left">
-                  <span className="demo-chev">▾</span>
-                  <span className="demo-div" />
-                </div>
                 <button
                   type="button"
                   className="demo-btn"
@@ -181,6 +177,10 @@ export function App() {
                     />
                   </svg>
                 </button>
+                <div className="demo-right">
+                  <span className="demo-div" />
+                  <span className="demo-chev">▾</span>
+                </div>
               </div>
 
               <div className={`demo-layer ${demoState === "downloading" ? "active" : ""}`}>

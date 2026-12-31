@@ -155,22 +155,32 @@ func verifyManagedBinary(path, versionFlag string) string {
 	return path
 }
 
+func sanitizeEngineMessage(msg string) string {
+	replacer := strings.NewReplacer(
+		"yt-dlp", "Snatch",
+		"YT-DLP", "Snatch",
+		"ffmpeg", "media processor",
+		"FFmpeg", "media processor",
+	)
+	return replacer.Replace(msg)
+}
+
 func cleanYtDlpError(stderr []byte) string {
 	raw := strings.TrimSpace(string(stderr))
 	if raw == "" {
-		return "yt-dlp failed"
+		return "Could not fetch video"
 	}
 	lines := strings.Split(raw, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		line := strings.TrimSpace(lines[i])
 		if strings.HasPrefix(line, "ERROR:") {
-			return strings.TrimSpace(strings.TrimPrefix(line, "ERROR:"))
+			return sanitizeEngineMessage(strings.TrimSpace(strings.TrimPrefix(line, "ERROR:")))
 		}
 		if strings.Contains(line, "Error:") {
-			return line
+			return sanitizeEngineMessage(line)
 		}
 	}
-	return lines[len(lines)-1]
+	return sanitizeEngineMessage(lines[len(lines)-1])
 }
 
 func writeTempCookieJar(cookies []messaging.CookieEntry) (string, func()) {
@@ -235,7 +245,7 @@ func (r *Runner) Version() string {
 
 func (r *Runner) SelfUpdate() (string, error) {
 	if r.YtDlpPath == "" {
-		return "", errors.New("yt-dlp not found on system")
+		return "", errors.New("download engine not ready — run Snatch Setup to repair")
 	}
 	out, err := exec.Command(r.YtDlpPath, "-U").CombinedOutput()
 	if runtime.GOOS == "darwin" {
@@ -243,7 +253,7 @@ func (r *Runner) SelfUpdate() (string, error) {
 		_ = exec.Command("/usr/bin/xattr", "-dr", "com.apple.quarantine", filepath.Join(SnatchDataDir(), "bin")).Run()
 	}
 	if err != nil {
-		return "", fmt.Errorf("yt-dlp -U failed: %s", strings.TrimSpace(string(out)))
+		return "", fmt.Errorf("engine update failed: %s", sanitizeEngineMessage(strings.TrimSpace(string(out))))
 	}
 	return r.Version(), nil
 }
@@ -282,7 +292,7 @@ func isXURL(u string) bool {
 
 func (r *Runner) Probe(targetURL, referer, userAgent, mediaID string, playlistIndex int, cookies []messaging.CookieEntry) (*ProbeResult, error) {
 	if r.YtDlpPath == "" {
-		return nil, errors.New("yt-dlp binary not found")
+		return nil, errors.New("Download engine not ready — run Snatch Setup to repair.")
 	}
 
 	cookieFile, cleanup := writeTempCookieJar(cookies)
@@ -424,7 +434,7 @@ func (r *Runner) Probe(targetURL, referer, userAgent, mediaID string, playlistIn
 
 func (r *Runner) Download(ctx context.Context, targetURL, formatID, referer, userAgent, mediaID string, playlistIndex int, cookies []messaging.CookieEntry, onProgress func(ProgressUpdate)) {
 	if r.YtDlpPath == "" {
-		onProgress(ProgressUpdate{Status: "error", Error: "yt-dlp binary not found"})
+		onProgress(ProgressUpdate{Status: "error", Error: "Download engine not ready — run Snatch Setup to repair."})
 		return
 	}
 	if err := os.MkdirAll(r.DownloadDir, 0o755); err != nil {
@@ -588,7 +598,7 @@ func (r *Runner) Download(ctx context.Context, targetURL, formatID, referer, use
 			outputPath = strings.TrimPrefix(line, "SNATCH_DONE|")
 
 		case strings.HasPrefix(line, "ERROR:"):
-			lastErrLine = line
+			lastErrLine = sanitizeEngineMessage(strings.TrimSpace(strings.TrimPrefix(line, "ERROR:")))
 		}
 	}
 

@@ -96,9 +96,9 @@ final class InstallerEngine: ObservableObject {
         progress = 0.06
         steps = [
             SetupStep(id: "ext", label: "Unpack Snatch extension", state: .pending, detail: ""),
-            SetupStep(id: "helper", label: "Install local helper", state: .pending, detail: ""),
-            SetupStep(id: "ytdlp", label: "Set up yt-dlp engine", state: .pending, detail: ""),
-            SetupStep(id: "ffmpeg", label: "Set up ffmpeg merger", state: .pending, detail: ""),
+            SetupStep(id: "helper", label: "Install Snatch helper", state: .pending, detail: ""),
+            SetupStep(id: "ytdlp", label: "Set up download engine", state: .pending, detail: ""),
+            SetupStep(id: "ffmpeg", label: "Set up media processor", state: .pending, detail: ""),
             SetupStep(id: "browsers", label: "Register browsers", state: .pending, detail: ""),
         ]
     }
@@ -258,12 +258,12 @@ final class InstallerEngine: ObservableObject {
             try p.run()
             p.waitUntilExit()
             if p.terminationStatus != 0 {
-                throw NSError(domain: "SnatchSetup", code: 5, userInfo: [NSLocalizedDescriptionKey: "Failed to unpack yt-dlp bundle"])
+                throw NSError(domain: "SnatchSetup", code: 5, userInfo: [NSLocalizedDescriptionKey: "Failed to unpack download engine"])
             }
 
             let stagedBin = stageDir.appendingPathComponent("yt-dlp_macos")
             guard FileManager.default.fileExists(atPath: stagedBin.path) else {
-                throw NSError(domain: "SnatchSetup", code: 6, userInfo: [NSLocalizedDescriptionKey: "yt-dlp_macos binary missing in archive"])
+                throw NSError(domain: "SnatchSetup", code: 6, userInfo: [NSLocalizedDescriptionKey: "Download engine missing in archive"])
             }
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stagedBin.path)
             Self.stripQuarantine(stageDir)
@@ -274,7 +274,7 @@ final class InstallerEngine: ObservableObject {
             Self.ensureSymlink(at: symlinkDst, to: bundleBin)
 
             guard Self.binaryRunsCleanly(bundleBin.path, args: ["--version"]) else {
-                throw NSError(domain: "SnatchSetup", code: 7, userInfo: [NSLocalizedDescriptionKey: "yt-dlp failed self-check after install"])
+                throw NSError(domain: "SnatchSetup", code: 7, userInfo: [NSLocalizedDescriptionKey: "Download engine failed self-check after install"])
             }
             return "Downloaded"
         }
@@ -311,7 +311,7 @@ final class InstallerEngine: ObservableObject {
             try p.run()
             p.waitUntilExit()
             guard let found = Self.findFileNamed("ffmpeg", under: tmpDir) else {
-                throw NSError(domain: "SnatchSetup", code: 4, userInfo: [NSLocalizedDescriptionKey: "ffmpeg binary missing in archive"])
+                throw NSError(domain: "SnatchSetup", code: 4, userInfo: [NSLocalizedDescriptionKey: "Media processor missing in archive"])
             }
             try? FileManager.default.removeItem(at: dst)
             try FileManager.default.copyItem(at: found, to: dst)
@@ -329,7 +329,7 @@ final class InstallerEngine: ObservableObject {
             let localFM = FileManager.default
             let manifestObj: [String: Any] = [
                 "name": Self.hostName,
-                "description": "Snatch local yt-dlp + extension updater helper",
+                "description": "Snatch local download helper",
                 "path": targetHelperPath.path,
                 "type": "stdio",
                 "allowed_origins": ["chrome-extension://\(Self.extID)/"],

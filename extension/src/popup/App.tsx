@@ -173,25 +173,6 @@ export function App() {
     await chrome.runtime.sendMessage({ type: "CLEAR_COMPLETED" });
   }
 
-  async function handleUpdateYtDlp() {
-    setBusy("ytdlp");
-    setNotice(null);
-    try {
-      const res = (await chrome.runtime.sendMessage({ type: "UPDATE_YTDLP" })) as {
-        ok?: boolean;
-        ytdlpVersion?: string;
-        error?: string;
-      };
-      if (!res?.ok) throw new Error(res?.error ?? "yt-dlp update failed");
-      setNotice(`yt-dlp up to date (${res.ytdlpVersion ?? "latest"})`);
-      await loadInitialState();
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(null);
-    }
-  }
-
   async function handleCheckOrApplyUpdate() {
     if (state?.update.hasUpdate) {
       setBusy("update");
@@ -215,10 +196,14 @@ export function App() {
       const info = (await chrome.runtime.sendMessage({
         type: "CHECK_UPDATE",
       })) as UpdateInfo;
+      if (state?.helper.connected) {
+        // Silently keep the local download engine fresh in the background
+        await chrome.runtime.sendMessage({ type: "UPDATE_YTDLP" }).catch(() => {});
+      }
       setNotice(
         info.hasUpdate
           ? `v${info.latestVersion} is ready to install`
-          : `You're on the latest version (v${info.currentVersion})`
+          : `You're up to date (v${info.currentVersion})`
       );
     } finally {
       setBusy(null);
@@ -299,36 +284,16 @@ export function App() {
           </div>
 
           <div className="setting-block">
-            <div className="setting-label">Engine & updates</div>
+            <div className="setting-label">Updates</div>
             <div className="engine-card">
               <div className="engine-row">
-                <span className="engine-key">Local helper</span>
+                <span className="engine-key">Status</span>
                 <span className={helper?.connected ? "engine-val ok" : "engine-val err"}>
-                  {helper?.connected ? `v${helper.helperVersion}` : "Offline"}
+                  {helper?.connected ? "Connected" : "Offline"}
                 </span>
               </div>
               <div className="engine-row">
-                <span className="engine-key">yt-dlp</span>
-                <div className="engine-right">
-                  <span className="engine-val">{helper?.ytdlpVersion ?? "missing"}</span>
-                  <button
-                    type="button"
-                    className="subtle-btn"
-                    disabled={!helper?.connected || busy !== null}
-                    onClick={() => void handleUpdateYtDlp()}
-                  >
-                    {busy === "ytdlp" ? "Updating…" : "Update"}
-                  </button>
-                </div>
-              </div>
-              <div className="engine-row">
-                <span className="engine-key">ffmpeg</span>
-                <span className={helper?.ffmpegFound ? "engine-val ok" : "engine-val err"}>
-                  {helper?.ffmpegFound ? "Ready" : "Missing"}
-                </span>
-              </div>
-              <div className="engine-row">
-                <span className="engine-key">Snatch extension</span>
+                <span className="engine-key">Version</span>
                 <div className="engine-right">
                   <span className="engine-val">v{version}</span>
                   <button
@@ -342,8 +307,8 @@ export function App() {
                       : busy === "check"
                         ? "Checking…"
                         : update?.hasUpdate
-                          ? `Install v${update.latestVersion}`
-                          : "Check"}
+                          ? `Update to v${update.latestVersion}`
+                          : "Check for updates"}
                   </button>
                 </div>
               </div>
@@ -393,8 +358,8 @@ export function App() {
           className={`status-dot ${helper?.connected ? "ok" : "err"}`}
           title={
             helper?.connected
-              ? `Helper v${helper.helperVersion} · yt-dlp ${helper.ytdlpVersion}`
-              : helper?.error ?? "Helper offline"
+              ? `Snatch v${version} · Connected`
+              : "Snatch helper offline"
           }
         />
 
@@ -422,7 +387,7 @@ export function App() {
 
       {helper && !helper.connected && (
         <div className="banner danger">
-          <span>Local helper offline — run <code>make install-host</code></span>
+          <span>Snatch helper is offline — run Snatch Setup to reconnect.</span>
         </div>
       )}
 

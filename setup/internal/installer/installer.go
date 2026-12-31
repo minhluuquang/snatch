@@ -110,9 +110,9 @@ func IsAlreadyInstalled() bool {
 func defaultSteps() []StepStatus {
 	return []StepStatus{
 		{ID: "ext", Label: "Unpack Snatch extension", State: "pending"},
-		{ID: "helper", Label: "Install local helper", State: "pending"},
-		{ID: "ytdlp", Label: "Set up yt-dlp engine", State: "pending"},
-		{ID: "ffmpeg", Label: "Set up ffmpeg merger", State: "pending"},
+		{ID: "helper", Label: "Install Snatch helper", State: "pending"},
+		{ID: "ytdlp", Label: "Set up download engine", State: "pending"},
+		{ID: "ffmpeg", Label: "Set up media processor", State: "pending"},
 		{ID: "browsers", Label: "Register browsers", State: "pending"},
 	}
 }
@@ -441,7 +441,7 @@ func ensureYtDlp(binDir string) (string, error) {
 			return "", err
 		}
 		if err := exec.Command("/usr/bin/ditto", "-xk", tmpZip, stageDir).Run(); err != nil {
-			return "", fmt.Errorf("failed to unpack yt-dlp bundle: %w", err)
+			return "", fmt.Errorf("failed to unpack download engine: %w", err)
 		}
 		_ = os.Chmod(filepath.Join(stageDir, "yt-dlp_macos"), 0o755)
 		_ = exec.Command("/usr/bin/xattr", "-dr", "com.apple.quarantine", stageDir).Run()
@@ -500,7 +500,7 @@ func ensureFFmpeg(binDir string) (string, error) {
 	case "windows":
 		zipURL = "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
 	default:
-		return "", errors.New("unsupported platform for static ffmpeg download")
+		return "", errors.New("unsupported platform for media processor")
 	}
 
 	tmpZip := filepath.Join(binDir, "ffmpeg.zip")
@@ -542,5 +542,5 @@ func ensureFFmpeg(binDir string) (string, error) {
 			return "Downloaded", nil
 		}
 	}
-	return "", errors.New("ffmpeg binary not found inside archive")
+	return "", errors.New("media processor missing inside archive")
 }

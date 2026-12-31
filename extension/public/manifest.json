@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Snatch",
-  "version": "0.5.4",
-  "description": "IDM-style one-click video downloader powered by local yt-dlp + ffmpeg.",
+  "version": "0.5.5",
+  "description": "One-click video downloader for YouTube, X, and 1,000+ sites.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvabU0cI0iuo+RynKRdrTTqA9mCkdUsg9qw11LtmvZxdvd817wyvajNrIr3duR+ik3ncfgI2mPPBmb6bSByFC7e/D9+4eyJ2nPPtpuUI4icNjaD1SYLxkq7f5fbLoUgKXl19itVuIy4FnjvUrGYYRX0fBQsc73RnR5+2/C6sq0OPPAGoLygZOou2QYkWQr/9E7QzK0OhSxBGIW2DZbr+sNzzu1ws9qTzf2ZWZ4OAqIn7TCb31UWMQDJJVvRT2oJtzSL5YWQtvGlsU/7sriJwitk3wtQAeAv9xprhuZONUPku1VNnHOpWn52y1SDZiUaE7+Y06uhlrgrJESWGFYp63MQIDAQAB",
   "icons": {
     "16": "icons/icon16.png",

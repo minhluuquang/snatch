@@ -113,7 +113,7 @@ func registerAllBrowsers(hostName, extID, helperPath string) ([]string, error) {
 	manifestPath := filepath.Join(dataDir, hostName+".json")
 	manifest := map[string]interface{}{
 		"name":            hostName,
-		"description":     "Snatch local yt-dlp + extension updater helper",
+		"description":     "Snatch local download helper",
 		"path":            helperPath,
 		"type":            "stdio",
 		"allowed_origins": []string{"chrome-extension://" + extID + "/"},

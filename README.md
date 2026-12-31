@@ -1,6 +1,6 @@
 # Snatch
 
-Minimalist, IDM-style Chrome extension for grabbing videos from **YouTube**, **X**, and 1,000+ sites — powered by local `yt-dlp` + `ffmpeg` with built-in **1-click updates**.
+Minimalist, one-click Chrome video downloader for **YouTube**, **X**, and 1,000+ sites with built-in **1-click updates**.
 
 ## Install (macOS & Windows)
 
@@ -13,13 +13,12 @@ Download the latest installer from [**GitHub Releases**](https://github.com/minh
 
 ### What Snatch Setup Does Automatically
 1. Unpacks the Snatch extension into a permanent folder.
-2. Installs the lightweight local helper and downloads Snatch's own isolated standalone `yt-dlp` + static `ffmpeg` into `~/.snatch/bin` (zero reliance on system Python/Homebrew/machine binaries).
+2. Installs Snatch's self-contained local helper and download engine into `~/.snatch/bin` (zero reliance on system packages).
 3. Registers all installed Chromium browsers (**Chrome, BrowserOS, Brave, Edge, Arc, Vivaldi, Opera**).
 4. Copies the extension path to your clipboard and guides you through the one-time 30-second **Load unpacked** step — flipping to **Connected ✓** automatically the instant Snatch loads.
 
 After setup:
-- **Site fixes (`yt-dlp`):** update with 1 click in Settings (or auto-stay fresh).
-- **Extension updates:** Snatch checks GitHub Releases automatically and offers a **1-Click Update** button in the popup.
+- **Updates:** Open Settings → **Check for updates** (or click the **Update** banner whenever a new version is available).
 
 ---
 
