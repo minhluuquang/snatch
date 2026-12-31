@@ -114,6 +114,9 @@ const SHADOW_STYLES = `
     );
     --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   }
+  *, *::before, *::after {
+    box-sizing: border-box;
+  }
   .wrap {
     position: absolute;
     top: 0;
@@ -147,25 +150,35 @@ const SHADOW_STYLES = `
     border-radius: 999px;
     background: linear-gradient(180deg, rgba(34, 31, 29, 0.95) 0%, rgba(21, 19, 18, 0.95) 100%);
     border: 1px solid rgba(245, 243, 239, 0.14);
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.44), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.44);
     color: #F5F3EF;
     overflow: hidden;
+    isolation: isolate;
     contain: layout style;
     will-change: width, transform;
     transition: width 440ms var(--spring),
                 border-color 220ms ease,
                 box-shadow 260ms ease;
   }
+  .pill::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+    pointer-events: none;
+    z-index: 4;
+  }
   .pill:hover {
     border-color: rgba(245, 243, 239, 0.25);
   }
   .pill.mode-downloading {
     border-color: rgba(229, 154, 84, 0.38);
-    box-shadow: 0 6px 22px rgba(0, 0, 0, 0.46), 0 0 0 1px rgba(229, 154, 84, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    box-shadow: 0 6px 22px rgba(0, 0, 0, 0.46), 0 0 0 1px rgba(229, 154, 84, 0.10);
   }
   .pill.mode-saved {
     border-color: rgba(110, 231, 183, 0.44);
-    box-shadow: 0 6px 22px rgba(0, 0, 0, 0.46), 0 0 14px rgba(110, 231, 183, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    box-shadow: 0 6px 22px rgba(0, 0, 0, 0.46), 0 0 14px rgba(110, 231, 183, 0.18);
   }
   .pill.mode-error {
     border-color: rgba(248, 113, 113, 0.40);
@@ -175,9 +188,11 @@ const SHADOW_STYLES = `
   .layer {
     position: absolute;
     inset: 0;
+    border-radius: inherit;
+    overflow: hidden;
     display: flex;
-    align-items: center;
-    justify-content: flex-end;
+    align-items: stretch;
+    justify-content: flex-start;
     opacity: 0;
     transform: scale(0.92);
     pointer-events: none;
@@ -191,82 +206,103 @@ const SHADOW_STYLES = `
     pointer-events: auto;
   }
 
-  /* Idle layout: [ ▾ | ↓ ] — ↓ is pinned stationary on the right so it NEVER jumps away from cursor! */
+  /* Idle layout: [ ↓ | ▾ ] — primary download on LEFT, quality chevron on RIGHT.
+     Inner width = 30px (compact) -> 62px (expanded: 31px + 31px exact edge-to-edge). */
   .idle-inner {
     display: flex;
-    align-items: center;
-    justify-content: flex-end;
+    align-items: stretch;
+    justify-content: flex-start;
     height: 100%;
     width: 100%;
   }
-  .left-drawer {
-    display: inline-flex;
-    align-items: center;
+  .right-drawer {
+    position: relative;
+    display: flex;
+    align-items: stretch;
+    flex: 0 0 31px;
     height: 100%;
     opacity: 0;
-    transform: translate3d(8px, 0, 0) scale(0.86);
+    transform: translate3d(-6px, 0, 0);
     pointer-events: none;
     will-change: opacity, transform;
     transition: opacity 180ms var(--ease-out),
                 transform 380ms var(--spring);
   }
-  .pill.expanded .left-drawer {
+  .pill.expanded .right-drawer {
+    flex: 1 0 31px;
     opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
+    transform: translate3d(0, 0, 0);
     pointer-events: auto;
   }
   .split-main,
   .split-chev {
     appearance: none;
     border: none;
+    margin: 0;
+    padding: 0;
     background: transparent;
     color: #F5F3EF;
-    height: 30px;
+    height: 100%;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    padding: 0;
     flex-shrink: 0;
-    transition: background 140ms ease, color 140ms ease, transform 120ms var(--ease-out);
+    border-radius: 0;
+    transition: background 140ms ease, color 140ms ease;
   }
   .split-main {
-    width: 30px;
-    border-radius: 0 999px 999px 0;
+    flex: 0 0 30px;
   }
-  .pill:not(.expanded) .split-main {
-    border-radius: 999px;
+  .pill.expanded .split-main {
+    flex: 1 0 31px;
+    padding-left: 1px;
   }
   .split-main:hover {
-    background: rgba(229, 154, 84, 0.20);
+    background: rgba(229, 154, 84, 0.22);
     color: #E59A54;
   }
-  .split-main:active,
-  .split-chev:active,
+  .split-main svg {
+    transition: transform 120ms var(--ease-out);
+  }
+  .split-main:active svg {
+    transform: scale(0.86);
+  }
   .mini-action:active {
     transform: scale(0.88);
   }
   .split-chev {
-    width: 31px;
+    width: 100%;
+    padding-right: 1px;
     color: #A8A29E;
-    border-radius: 999px 0 0 999px;
   }
   .split-chev:hover,
   .split-chev.open {
-    background: rgba(245, 243, 239, 0.09);
+    background: rgba(245, 243, 239, 0.11);
     color: #F5F3EF;
   }
   .split-chev svg {
     transition: transform 340ms var(--spring);
   }
+  .split-chev:active svg {
+    transform: scale(0.86);
+  }
   .split-chev.open svg {
     transform: rotate(180deg);
   }
+  .split-chev.open:active svg {
+    transform: rotate(180deg) scale(0.86);
+  }
   .split-divider {
+    position: absolute;
+    left: 0;
+    top: 50%;
+    transform: translateY(-50%);
     width: 1px;
     height: 14px;
-    background: rgba(245, 243, 239, 0.13);
-    flex-shrink: 0;
+    background: rgba(245, 243, 239, 0.14);
+    pointer-events: none;
+    z-index: 2;
   }
 
   /* Active / Saved / Error inner rows */
@@ -743,30 +779,12 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
   const pill = document.createElement("div");
   pill.className = "pill";
 
-  // Layer 1: [ ▾ | ↓ ] — ↓ stays pinned right, ▾ glides open to the left
+  // Layer 1: [ ↓ | ▾ ] — primary download on LEFT, quality chevron on RIGHT
   const idleLayer = document.createElement("div");
   idleLayer.className = "layer active";
 
   const idleInner = document.createElement("div");
   idleInner.className = "idle-inner";
-
-  const leftDrawer = document.createElement("div");
-  leftDrawer.className = "left-drawer";
-
-  const chevronBtn = document.createElement("button");
-  chevronBtn.type = "button";
-  chevronBtn.className = "split-chev";
-  chevronBtn.title = "Choose quality";
-  chevronBtn.setAttribute("aria-label", "Choose video quality");
-  chevronBtn.innerHTML = `
-    <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path d="M4.25 6.25L8 10l3.75-3.75" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
-    </svg>
-  `;
-
-  const divider = document.createElement("span");
-  divider.className = "split-divider";
-  leftDrawer.append(chevronBtn, divider);
 
   const quickBtn = document.createElement("button");
   quickBtn.type = "button";
@@ -779,7 +797,25 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
     </svg>
   `;
 
-  idleInner.append(leftDrawer, quickBtn);
+  const rightDrawer = document.createElement("div");
+  rightDrawer.className = "right-drawer";
+
+  const divider = document.createElement("span");
+  divider.className = "split-divider";
+
+  const chevronBtn = document.createElement("button");
+  chevronBtn.type = "button";
+  chevronBtn.className = "split-chev";
+  chevronBtn.title = "Choose quality";
+  chevronBtn.setAttribute("aria-label", "Choose video quality");
+  chevronBtn.innerHTML = `
+    <svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M4.25 6.25L8 10l3.75-3.75" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+  `;
+
+  rightDrawer.append(divider, chevronBtn);
+  idleInner.append(quickBtn, rightDrawer);
   idleLayer.appendChild(idleInner);
 
   // Layer 2: Morphing Progress [ ◔ 42% × ]
