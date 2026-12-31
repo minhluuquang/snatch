@@ -43,6 +43,26 @@ const pendingRequests = new Map<
 >();
 
 const probeCache = new Map<string, { at: number; probe: ProbeResult }>();
+const tabPathMap = new Map<number, string>();
+
+// Native chrome.downloads tracking for direct single-file generic media streams
+interface NativeBrowserDownload {
+  jobId: string;
+  downloadId: number;
+  url: string;
+  pageUrl: string;
+  title: string;
+  formatId: string;
+  qualityLabel: string;
+  lastBytes: number;
+  lastTime: number;
+  fallbackTried: boolean;
+}
+const browserDownloadsByJob = new Map<string, NativeBrowserDownload>();
+const browserDownloadsByDlId = new Map<number, NativeBrowserDownload>();
+const completedBrowserDlIdByPath = new Map<string, number>();
+const nativeJobAlias = new Map<string, string>(); // helperJobId -> uiJobId
+let browserPollTimer: ReturnType<typeof setInterval> | null = null;
 
 // Coalesce high-frequency yt-dlp progress frames so storage writes stay light
 const pendingJobPatches = new Map<string, Partial<DownloadJob> & { id: string }>();
@@ -68,14 +88,210 @@ function friendlyErrorMessage(raw: string): string {
     return "This video is DRM-protected and cannot be downloaded.";
   }
   if (lower.includes("cloudflare") || lower.includes("anti-bot")) {
-    return "This site restricts external downloads. Play the video briefly so Snatch can detect the direct stream, or try another source.";
+    return "This site restricts external scraping. Press Play on the video for a second so Snatch detects the stream, then try again.";
   }
   if (lower.includes("unsupported url")) {
-    return "No downloadable video stream detected on this page yet. Start playing the video and try again.";
+    return "No downloadable video stream detected yet. Press Play on the video and try again.";
   }
   // Strip raw yt-dlp CLI flags from user-facing messages
   return raw.replace(/;\s*try again with\s+--[^\n]+/i, "").trim();
 }
+
+function sanitizeFilename(raw: string, ext: string): string {
+  const cleaned = raw
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 96);
+  const base = cleaned || `Snatch Video ${Date.now()}`;
+  return `Snatch/${base}.${ext}`;
+}
+
+function inferVideoExt(url: string, mimeType?: string): string {
+  const m = url.match(/\.(mp4|webm|mov|mkv)(?:\/|\?|$)/i);
+  if (m?.[1]) return m[1].toLowerCase();
+  if (mimeType?.includes("webm")) return "webm";
+  if (mimeType?.includes("quicktime")) return "mov";
+  if (mimeType?.includes("matroska")) return "mkv";
+  return "mp4";
+}
+
+function isManifestUrl(url: string, mimeType?: string): boolean {
+  if (mimeType && (mimeType.includes("mpegurl") || mimeType.includes("dash+xml"))) {
+    return true;
+  }
+  return /\.(m3u8|mpd)(?:\/|\?|$)/i.test(url);
+}
+
+function isDirectSingleFileMedia(url: string, sniffed?: SniffedEntry): boolean {
+  if (!/^https?:\/\//i.test(url)) return false;
+  if (isManifestUrl(url, sniffed?.mimeType)) return false;
+  if (sniffed?.mimeType?.startsWith("video/")) return true;
+  if (/\.(mp4|webm|mov|mkv)(?:\/|\?|$)/i.test(url)) return true;
+  if (/\/get_file\//i.test(url)) return true;
+  return false;
+}
+
+function formatSpeedBps(bps: number): string {
+  if (!Number.isFinite(bps) || bps <= 0) return "";
+  if (bps >= 1024 * 1024) return `${(bps / (1024 * 1024)).toFixed(1)} MiB/s`;
+  if (bps >= 1024) return `${Math.round(bps / 1024)} KiB/s`;
+  return `${Math.round(bps)} B/s`;
+}
+
+function ensureBrowserDownloadPoller(): void {
+  if (browserPollTimer !== null) return;
+  browserPollTimer = setInterval(() => {
+    if (browserDownloadsByDlId.size === 0) {
+      if (browserPollTimer !== null) {
+        clearInterval(browserPollTimer);
+        browserPollTimer = null;
+      }
+      return;
+    }
+    const now = Date.now();
+    for (const entry of Array.from(browserDownloadsByDlId.values())) {
+      chrome.downloads.search({ id: entry.downloadId }, (items) => {
+        const item = items?.[0];
+        if (!item || item.state !== "in_progress") return;
+        const total = item.totalBytes > 0 ? item.totalBytes : 0;
+        const pct = total > 0 ? Math.min(99, (item.bytesReceived / total) * 100) : 10;
+        const dt = (now - entry.lastTime) / 1000;
+        let speed = "";
+        if (dt >= 0.2 && item.bytesReceived >= entry.lastBytes) {
+          speed = formatSpeedBps((item.bytesReceived - entry.lastBytes) / dt);
+          entry.lastBytes = item.bytesReceived;
+          entry.lastTime = now;
+        }
+        queueJobPatch({
+          id: entry.jobId,
+          status: "downloading",
+          progress: pct,
+          speed,
+          filesize: total || undefined,
+        });
+      });
+    }
+  }, 250);
+}
+
+async function startBrowserDownload(opts: {
+  jobId: string;
+  url: string;
+  pageUrl: string;
+  title: string;
+  formatId: string;
+  qualityLabel: string;
+  mimeType?: string;
+}): Promise<void> {
+  const ext = inferVideoExt(opts.url, opts.mimeType);
+  const filename = sanitizeFilename(opts.title, ext);
+  const downloadId = await chrome.downloads.download({
+    url: opts.url,
+    filename,
+    conflictAction: "uniquify",
+    saveAs: false,
+  });
+  const entry: NativeBrowserDownload = {
+    jobId: opts.jobId,
+    downloadId,
+    url: opts.url,
+    pageUrl: opts.pageUrl,
+    title: opts.title,
+    formatId: opts.formatId,
+    qualityLabel: opts.qualityLabel,
+    lastBytes: 0,
+    lastTime: Date.now(),
+    fallbackTried: false,
+  };
+  browserDownloadsByJob.set(opts.jobId, entry);
+  browserDownloadsByDlId.set(downloadId, entry);
+  ensureBrowserDownloadPoller();
+}
+
+chrome.downloads.onChanged.addListener((delta) => {
+  const entry = browserDownloadsByDlId.get(delta.id);
+  if (!entry) return;
+
+  if (delta.state?.current === "complete") {
+    browserDownloadsByDlId.delete(delta.id);
+    browserDownloadsByJob.delete(entry.jobId);
+    chrome.downloads.search({ id: delta.id }, (items) => {
+      const item = items?.[0];
+      const outPath = item?.filename || undefined;
+      if (outPath) {
+        completedBrowserDlIdByPath.set(outPath, delta.id);
+      }
+      queueJobPatch(
+        {
+          id: entry.jobId,
+          title: entry.title,
+          status: "done",
+          progress: 100,
+          outputPath: outPath,
+          filesize: item?.fileSize && item.fileSize > 0 ? item.fileSize : undefined,
+        },
+        true
+      );
+    });
+    return;
+  }
+
+  if (delta.state?.current === "interrupted") {
+    browserDownloadsByDlId.delete(delta.id);
+    browserDownloadsByJob.delete(entry.jobId);
+    const errCode = delta.error?.current ?? "";
+    if (errCode === "USER_CANCELED") {
+      queueJobPatch(
+        { id: entry.jobId, status: "cancelled", error: "Cancelled" },
+        true
+      );
+      return;
+    }
+
+    // If Chrome native download was blocked (e.g. strict Referer check), fall back to yt-dlp
+    if (!entry.fallbackTried) {
+      entry.fallbackTried = true;
+      void (async () => {
+        try {
+          const cookies = await getCookiesForUrls([entry.url, entry.pageUrl]);
+          const res = await sendNative({
+            action: "download",
+            url: entry.url,
+            formatId: entry.formatId,
+            referer: entry.pageUrl || entry.url,
+            userAgent: navigator.userAgent,
+            cookies,
+          });
+          if (res.jobId && res.jobId !== entry.jobId) {
+            nativeJobAlias.set(res.jobId, entry.jobId);
+          }
+        } catch (err) {
+          queueJobPatch(
+            {
+              id: entry.jobId,
+              status: "error",
+              error: friendlyErrorMessage(
+                err instanceof Error ? err.message : errCode || "Download failed"
+              ),
+            },
+            true
+          );
+        }
+      })();
+      return;
+    }
+
+    queueJobPatch(
+      {
+        id: entry.jobId,
+        status: "error",
+        error: friendlyErrorMessage(errCode || "Download interrupted"),
+      },
+      true
+    );
+  }
+});
 
 function sniffKey(tabId: number): string {
   return `${SNIFF_KEY_PREFIX}${tabId}`;
@@ -206,15 +422,19 @@ function ensureNativePort(): chrome.runtime.Port {
 
   port.onMessage.addListener((msg: NativeResponse) => {
     if (msg.event === "progress" && msg.jobId) {
+      const uiJobId = nativeJobAlias.get(msg.jobId) ?? msg.jobId;
       const status = msg.status ?? "downloading";
       const isTerminal =
         status === "done" ||
         status === "error" ||
         status === "cancelled" ||
         status === "merging";
+      if (status === "done" || status === "error" || status === "cancelled") {
+        nativeJobAlias.delete(msg.jobId);
+      }
       queueJobPatch(
         {
-          id: msg.jobId,
+          id: uiJobId,
           title: msg.title,
           status,
           progress: msg.progress ?? 0,
@@ -376,8 +596,10 @@ chrome.webRequest.onHeadersReceived.addListener(
     if (details.statusCode < 200 || details.statusCode >= 300) return;
 
     const url = details.url;
-    // Skip HLS/DASH media segments & range chunks so master manifests stay on top
-    if (/\.(ts|m4s|m4a|vtt|srt|key|png|jpg|jpeg|webp|gif)(\?|$)/i.test(url)) return;
+    // Skip HLS/DASH media segments & non-video assets so master manifests stay on top
+    if (/\.(ts|m4s|m4a|vtt|srt|key|png|jpg|jpeg|webp|gif|css|js)(?:\/|\?|$)/i.test(url)) {
+      return;
+    }
     if (/[/_-](seg|chunk|frag)[_-]?\d+/i.test(url)) return;
 
     const headers = details.responseHeaders ?? [];
@@ -385,16 +607,25 @@ chrome.webRequest.onHeadersReceived.addListener(
       headers
         .find((h) => h.name.toLowerCase() === "content-type")
         ?.value?.toLowerCase() ?? "";
+
+    // On 206 Partial Content probes, Content-Length is only the tiny byte slice;
+    // read the true total file size from Content-Range ("bytes 0-16383/148293012") first!
+    const crRaw = headers.find((h) => h.name.toLowerCase() === "content-range")?.value;
+    const crMatch = crRaw?.match(/\/(\d+)\s*$/);
     const clRaw = headers.find((h) => h.name.toLowerCase() === "content-length")?.value;
-    const contentLength = clRaw ? parseInt(clRaw, 10) || 0 : 0;
+    const contentLength = crMatch
+      ? parseInt(crMatch[1], 10) || 0
+      : clRaw
+        ? parseInt(clRaw, 10) || 0
+        : 0;
 
     const isManifest =
       ct.includes("mpegurl") ||
       ct.includes("dash+xml") ||
-      /\.(m3u8|mpd)(\?|$)/i.test(url);
+      /\.(m3u8|mpd)(?:\/|\?|$)/i.test(url);
 
     const isDirectVideo =
-      ct.startsWith("video/") || /\.(mp4|webm|mov|mkv)(\?|$)/i.test(url);
+      ct.startsWith("video/") || /\.(mp4|webm|mov|mkv)(?:\/|\?|$)/i.test(url);
 
     if (!isManifest && !isDirectVideo) return;
     if (!isManifest && contentLength > 0 && contentLength < MIN_DIRECT_VIDEO_BYTES) {
@@ -404,7 +635,7 @@ chrome.webRequest.onHeadersReceived.addListener(
     let priority = 1;
     if (isManifest) {
       priority = /master|index|playlist/i.test(url) ? 4 : 3;
-    } else if (/\.mp4(\?|$)/i.test(url) || ct.includes("video/mp4")) {
+    } else if (/\.mp4(?:\/|\?|$)/i.test(url) || ct.includes("video/mp4")) {
       priority = 2;
     }
 
@@ -421,12 +652,22 @@ chrome.webRequest.onHeadersReceived.addListener(
 );
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  tabPathMap.delete(tabId);
   void clearSniffedForTab(tabId);
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (changeInfo.url) {
-    void clearSniffedForTab(tabId);
+    try {
+      const u = new URL(changeInfo.url);
+      const nextKey = `${u.origin}${u.pathname}`;
+      if (tabPathMap.get(tabId) !== nextKey) {
+        tabPathMap.set(tabId, nextKey);
+        void clearSniffedForTab(tabId);
+      }
+    } catch {
+      void clearSniffedForTab(tabId);
+    }
   }
 });
 
@@ -443,22 +684,66 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   }
 });
 
+interface GenericCandidate {
+  url: string;
+  sniffed?: SniffedEntry;
+}
+
 async function buildGenericCandidates(
   targetUrl: string,
   mediaUrl: string | undefined,
   tabId: number | undefined
-): Promise<string[]> {
+): Promise<GenericCandidate[]> {
   const sniffed = await getSniffedForTab(tabId);
-  const raw = [mediaUrl, ...sniffed.slice(0, 3).map((s) => s.url), targetUrl];
+  const byUrl = new Map<string, SniffedEntry>();
+  for (const s of sniffed) {
+    byUrl.set(s.url, s);
+  }
+
+  // Prefer final resolved 200/206 sniffed CDN/manifest streams BEFORE pre-redirect video.currentSrc
+  const rawUrls = [...sniffed.slice(0, 4).map((s) => s.url), mediaUrl, targetUrl];
   const seen = new Set<string>();
-  const out: string[] = [];
-  for (const u of raw) {
+  const out: GenericCandidate[] = [];
+  for (const u of rawUrls) {
     if (u && /^https?:\/\//i.test(u) && !seen.has(u)) {
       seen.add(u);
-      out.push(u);
+      out.push({ url: u, sniffed: byUrl.get(u) });
     }
   }
   return out;
+}
+
+function buildFallbackDirectProbe(
+  candidates: GenericCandidate[],
+  fallbackTitle: string
+): ProbeResult | null {
+  const direct = candidates.filter((c) => isDirectSingleFileMedia(c.url, c.sniffed));
+  if (direct.length === 0) return null;
+
+  const primary = direct[0];
+  const formats = direct.slice(0, 5).map((c, i) => {
+    const ext = inferVideoExt(c.url, c.sniffed?.mimeType);
+    const resMatch = c.url.match(/(?:^|[_/.-])(2160|1440|1080|720|480|360)p?(?:[_/.-]|$)/i);
+    const label = resMatch
+      ? `${resMatch[1]}p ${ext.toUpperCase()}`
+      : i === 0
+        ? `Direct ${ext.toUpperCase()}`
+        : `Stream ${i + 1} (${ext.toUpperCase()})`;
+    return {
+      id: `direct:${c.url}`,
+      label,
+      ext,
+      filesize: c.sniffed?.contentLength || undefined,
+      hasVideo: true,
+      hasAudio: true,
+    };
+  });
+
+  return {
+    title: fallbackTitle || "Video",
+    webpageUrl: primary.url,
+    formats,
+  };
 }
 
 async function probeWithFallback(
@@ -468,11 +753,17 @@ async function probeWithFallback(
   mediaId: string | undefined,
   playlistIndex: number | undefined,
   referer: string,
-  tabId: number | undefined
+  tabId: number | undefined,
+  tabTitle?: string
 ): Promise<ProbeResult> {
-  const candidates =
+  const genericCandidates =
     site === "generic"
       ? await buildGenericCandidates(targetUrl, mediaUrl, tabId)
+      : [];
+
+  const candidates =
+    site === "generic"
+      ? genericCandidates.map((c) => c.url)
       : [
           targetUrl,
           ...(mediaUrl && mediaUrl !== targetUrl ? [mediaUrl] : []),
@@ -499,13 +790,12 @@ async function probeWithFallback(
         cookies,
       });
       const probe: ProbeResult = res.probe ?? {
-        title: "Video",
+        title: tabTitle || "Video",
         webpageUrl: candidateUrl,
         mediaId,
         playlistIndex,
         formats: [],
       };
-      // Ensure download uses the exact candidate URL that succeeded
       if (!probe.webpageUrl) {
         probe.webpageUrl = candidateUrl;
       }
@@ -515,6 +805,20 @@ async function probeWithFallback(
       lastErr = err instanceof Error ? err : new Error(String(err));
     }
   }
+
+  // If yt-dlp couldn't probe (e.g. Cloudflare TLS check on same-domain media URL),
+  // expose the browser's detected direct MP4/WebM stream(s) cleanly in the quality menu.
+  if (site === "generic") {
+    const synthetic = buildFallbackDirectProbe(
+      genericCandidates,
+      tabTitle || "Video"
+    );
+    if (synthetic) {
+      probeCache.set(cacheKey, { at: Date.now(), probe: synthetic });
+      return synthetic;
+    }
+  }
+
   throw lastErr;
 }
 
@@ -564,7 +868,8 @@ chrome.runtime.onMessage.addListener(
               request.mediaId,
               request.playlistIndex,
               referer,
-              sender.tab?.id
+              sender.tab?.id,
+              sender.tab?.title
             );
             sendResponse({ ok: true, probe });
             return;
@@ -573,6 +878,7 @@ chrome.runtime.onMessage.addListener(
           case "START_DOWNLOAD": {
             let tabId = sender.tab?.id;
             let tabUrl = sender.tab?.url;
+            let tabTitle = sender.tab?.title;
             if (tabId === undefined) {
               const [activeTab] = await chrome.tabs.query({
                 active: true,
@@ -581,11 +887,27 @@ chrome.runtime.onMessage.addListener(
               if (activeTab && (!request.url || activeTab.url === request.url)) {
                 tabId = activeTab.id;
                 tabUrl = activeTab.url;
+                tabTitle = activeTab.title;
               }
             }
 
             const pageUrl = request.pageUrl || tabUrl || request.url || "";
             let targetUrl = request.url || pageUrl;
+            let selectedSniffed: SniffedEntry | undefined;
+
+            const settings = await getSettings();
+            let formatId =
+              request.formatId || qualityToFormatId(settings.defaultQuality);
+            const qualityLabel =
+              request.qualityLabel || qualityToLabel(settings.defaultQuality);
+
+            // Handle synthetic direct-stream quality picker selections ("direct:https://...")
+            let forcedDirect = false;
+            if (formatId.startsWith("direct:")) {
+              targetUrl = formatId.slice("direct:".length);
+              formatId = "best";
+              forcedDirect = true;
+            }
 
             const isGenericSite =
               request.site === "generic" ||
@@ -600,23 +922,55 @@ chrome.runtime.onMessage.addListener(
                   })()
                 ));
 
-            // On generic sites, prefer the direct/sniffed media stream already playing in the tab
-            if (isGenericSite) {
+            // On generic sites, prefer the resolved sniffed/direct media stream already playing in Chrome
+            if (isGenericSite && !forcedDirect) {
               const candidates = await buildGenericCandidates(
                 targetUrl,
                 request.mediaUrl,
                 tabId
               );
               if (candidates.length > 0) {
-                targetUrl = candidates[0];
+                targetUrl = candidates[0].url;
+                selectedSniffed = candidates[0].sniffed;
               }
             }
 
-            const settings = await getSettings();
-            const formatId =
-              request.formatId || qualityToFormatId(settings.defaultQuality);
-            const qualityLabel =
-              request.qualityLabel || qualityToLabel(settings.defaultQuality);
+            const title = request.title || tabTitle || "Video";
+
+            // For direct single-file videos on generic sites (e.g. MP4/WebM behind Cloudflare),
+            // download via Chrome's own browser stack (same session/TLS as playback) into Downloads/Snatch/.
+            const wantsAudioOnly = formatId === "bestaudio/best";
+            if (
+              isGenericSite &&
+              !wantsAudioOnly &&
+              (forcedDirect || isDirectSingleFileMedia(targetUrl, selectedSniffed))
+            ) {
+              const jobId = makeId();
+              queueJobPatch(
+                {
+                  id: jobId,
+                  url: targetUrl,
+                  title,
+                  formatId: "direct",
+                  qualityLabel,
+                  status: "downloading",
+                  progress: 1,
+                },
+                true
+              );
+              await startBrowserDownload({
+                jobId,
+                url: targetUrl,
+                pageUrl: tabUrl || pageUrl,
+                title,
+                formatId,
+                qualityLabel,
+                mimeType: selectedSniffed?.mimeType,
+              });
+              sendResponse({ ok: true, jobId });
+              return;
+            }
+
             const cookies = await getCookiesForUrls([targetUrl, pageUrl, tabUrl]);
 
             const res = await sendNative({
@@ -647,7 +1001,27 @@ chrome.runtime.onMessage.addListener(
           }
 
           case "CANCEL_DOWNLOAD": {
-            await sendNative({ action: "cancel", jobId: request.jobId });
+            const browserEntry = browserDownloadsByJob.get(request.jobId);
+            if (browserEntry) {
+              browserDownloadsByJob.delete(request.jobId);
+              browserDownloadsByDlId.delete(browserEntry.downloadId);
+              await chrome.downloads.cancel(browserEntry.downloadId).catch(() => {});
+              queueJobPatch(
+                { id: request.jobId, status: "cancelled", error: "Cancelled" },
+                true
+              );
+              sendResponse({ ok: true });
+              return;
+            }
+            let helperJobId = request.jobId;
+            for (const [hId, uId] of nativeJobAlias.entries()) {
+              if (uId === request.jobId) {
+                helperJobId = hId;
+                nativeJobAlias.delete(hId);
+                break;
+              }
+            }
+            await sendNative({ action: "cancel", jobId: helperJobId });
             queueJobPatch(
               { id: request.jobId, status: "cancelled", error: "Cancelled" },
               true
@@ -665,7 +1039,17 @@ chrome.runtime.onMessage.addListener(
           }
 
           case "REVEAL_FILE": {
-            await sendNative({ action: "reveal", path: request.path ?? "" });
+            const path = request.path ?? "";
+            const dlId = path ? completedBrowserDlIdByPath.get(path) : undefined;
+            try {
+              await sendNative({ action: "reveal", path });
+            } catch {
+              if (dlId !== undefined) {
+                chrome.downloads.show(dlId);
+              } else {
+                throw new Error("Unable to reveal file");
+              }
+            }
             sendResponse({ ok: true });
             return;
           }
