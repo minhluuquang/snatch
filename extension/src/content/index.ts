@@ -207,29 +207,29 @@ const SHADOW_STYLES = `
     pointer-events: auto;
   }
 
-  /* Idle layout: [ ↓ | ▾ ] — primary download on LEFT, quality chevron on RIGHT.
+  /* Idle layout: [ ▾ | ↓ ] — primary download stays stationary on RIGHT, quality chevron slides out LEFT.
      Inner width = 30px (compact) -> 62px (expanded: 31px + 31px exact edge-to-edge). */
   .idle-inner {
     display: flex;
     align-items: stretch;
-    justify-content: flex-start;
+    justify-content: flex-end;
     height: 100%;
     width: 100%;
   }
-  .right-drawer {
+  .left-drawer {
     position: relative;
     display: flex;
     align-items: stretch;
     flex: 0 0 31px;
     height: 100%;
     opacity: 0;
-    transform: translate3d(-6px, 0, 0);
+    transform: translate3d(6px, 0, 0);
     pointer-events: none;
     will-change: opacity, transform;
     transition: opacity 180ms var(--ease-out),
                 transform 380ms var(--spring);
   }
-  .pill.expanded .right-drawer {
+  .pill.expanded .left-drawer {
     flex: 1 0 31px;
     opacity: 1;
     transform: translate3d(0, 0, 0);
@@ -256,8 +256,8 @@ const SHADOW_STYLES = `
     flex: 0 0 30px;
   }
   .pill.expanded .split-main {
-    flex: 1 0 31px;
-    padding-left: 1px;
+    flex: 0 0 31px;
+    padding-right: 1px;
   }
   .split-main:hover {
     background: rgba(229, 154, 84, 0.22);
@@ -274,7 +274,7 @@ const SHADOW_STYLES = `
   }
   .split-chev {
     width: 100%;
-    padding-right: 1px;
+    padding-left: 1px;
     color: #A8A29E;
   }
   .split-chev:hover,
@@ -296,7 +296,7 @@ const SHADOW_STYLES = `
   }
   .split-divider {
     position: absolute;
-    left: 0;
+    right: 0;
     top: 50%;
     transform: translateY(-50%);
     width: 1px;
@@ -788,29 +788,15 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
   const pill = document.createElement("div");
   pill.className = "pill";
 
-  // Layer 1: [ ↓ | ▾ ] — primary download on LEFT, quality chevron on RIGHT
+  // Layer 1: [ ▾ | ↓ ] — quality chevron slides out LEFT, primary download stays stationary on RIGHT
   const idleLayer = document.createElement("div");
   idleLayer.className = "layer active";
 
   const idleInner = document.createElement("div");
   idleInner.className = "idle-inner";
 
-  const quickBtn = document.createElement("button");
-  quickBtn.type = "button";
-  quickBtn.className = "split-main";
-  quickBtn.title = "Instant download (Snatch)";
-  quickBtn.setAttribute("aria-label", "Snatch video");
-  quickBtn.innerHTML = `
-    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <path d="M8 2.25v7.5m0 0L4.75 6.5M8 9.75l3.25-3.25M3 13h10" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
-    </svg>
-  `;
-
-  const rightDrawer = document.createElement("div");
-  rightDrawer.className = "right-drawer";
-
-  const divider = document.createElement("span");
-  divider.className = "split-divider";
+  const leftDrawer = document.createElement("div");
+  leftDrawer.className = "left-drawer";
 
   const chevronBtn = document.createElement("button");
   chevronBtn.type = "button";
@@ -823,8 +809,22 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
     </svg>
   `;
 
-  rightDrawer.append(divider, chevronBtn);
-  idleInner.append(quickBtn, rightDrawer);
+  const divider = document.createElement("span");
+  divider.className = "split-divider";
+
+  const quickBtn = document.createElement("button");
+  quickBtn.type = "button";
+  quickBtn.className = "split-main";
+  quickBtn.title = "Instant download (Snatch)";
+  quickBtn.setAttribute("aria-label", "Snatch video");
+  quickBtn.innerHTML = `
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M8 2.25v7.5m0 0L4.75 6.5M8 9.75l3.25-3.25M3 13h10" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+  `;
+
+  leftDrawer.append(chevronBtn, divider);
+  idleInner.append(leftDrawer, quickBtn);
   idleLayer.appendChild(idleInner);
 
   // Layer 2: Morphing Progress [ ◔ 42% × ]
