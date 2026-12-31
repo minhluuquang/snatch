@@ -122,7 +122,15 @@ func NewRunner() *Runner {
 	// so machine-installed Python/Homebrew/broken binaries can never break Snatch.
 	ytPath := os.Getenv("SNATCH_YTDLP_PATH")
 	if ytPath == "" {
-		ytPath = verifyManagedBinary(filepath.Join(binDir, ytName), "--version")
+		if runtime.GOOS == "darwin" {
+			// Prefer the pre-extracted onedir bundle so Chrome's LSFileQuarantineEnabled
+			// never quarantines a runtime-unpacked PyInstaller Python.framework.
+			bundleBin := filepath.Join(binDir, "yt-dlp-bundle", "yt-dlp_macos")
+			ytPath = verifyManagedBinary(bundleBin, "--version")
+		}
+		if ytPath == "" {
+			ytPath = verifyManagedBinary(filepath.Join(binDir, ytName), "--version")
+		}
 	}
 	ffPath := os.Getenv("SNATCH_FFMPEG_PATH")
 	if ffPath == "" {
@@ -230,6 +238,10 @@ func (r *Runner) SelfUpdate() (string, error) {
 		return "", errors.New("yt-dlp not found on system")
 	}
 	out, err := exec.Command(r.YtDlpPath, "-U").CombinedOutput()
+	if runtime.GOOS == "darwin" {
+		// Strip Chrome's inherited quarantine from any updated files in ~/.snatch/bin
+		_ = exec.Command("/usr/bin/xattr", "-dr", "com.apple.quarantine", filepath.Join(SnatchDataDir(), "bin")).Run()
+	}
 	if err != nil {
 		return "", fmt.Errorf("yt-dlp -U failed: %s", strings.TrimSpace(string(out)))
 	}

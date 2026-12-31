@@ -199,6 +199,7 @@ final class InstallerEngine: ObservableObject {
             if p.terminationStatus != 0 {
                 throw NSError(domain: "SnatchSetup", code: 1, userInfo: [NSLocalizedDescriptionKey: "Failed to unpack extension bundle"])
             }
+            Self.stripQuarantine(targetExtDir)
         }
         setStep("ext", state: .done, detail: "Installed", pct: 0.28)
 
@@ -210,6 +211,7 @@ final class InstallerEngine: ObservableObject {
             try? localFM.removeItem(at: targetHelperPath)
             try localFM.copyItem(at: bundledHelper, to: targetHelperPath)
             try localFM.setAttributes([.posixPermissions: 0o755], ofItemAtPath: targetHelperPath.path)
+            Self.stripQuarantine(targetHelperPath)
             let sign = Process()
             sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
             sign.arguments = ["-s", "-", "--force", targetHelperPath.path]
@@ -220,16 +222,60 @@ final class InstallerEngine: ObservableObject {
         }
         setStep("helper", state: .done, detail: "Installed", pct: 0.48)
 
-        // 3. Bootstrap standalone yt-dlp_macos into ~/.snatch/bin/yt-dlp
-        // (Always prefer self-contained binary so Chrome's minimal launchd PATH never hits Xcode Python 3.9!)
+        // 3. Bootstrap standalone yt-dlp_macos.zip (onedir bundle) into ~/.snatch/bin/yt-dlp-bundle/
+        // CRITICAL: Never use single-file yt-dlp_macos (PyInstaller onefile) because Chrome sets
+        // LSFileQuarantineEnabled=YES and propagates quarantine to runtime-extracted Python.framework,
+        // triggering Gatekeeper "'Python.framework' is damaged and can't be opened".
+        // The pre-extracted onedir bundle extracts ZERO Mach-O frameworks at runtime and starts ~5x faster.
         setStep("ytdlp", state: .active, detail: "Installing standalone…", pct: 0.56)
         let ytStatus = try await runDetached { () throws -> String in
-            let dst = targetBinDir.appendingPathComponent("yt-dlp")
-            if Self.binaryRunsCleanly(dst.path, args: ["--version"]) {
-                return "Ready"
+            let bundleDir = targetBinDir.appendingPathComponent("yt-dlp-bundle", isDirectory: true)
+            let bundleBin = bundleDir.appendingPathComponent("yt-dlp_macos")
+            let symlinkDst = targetBinDir.appendingPathComponent("yt-dlp")
+
+            if FileManager.default.isExecutableFile(atPath: bundleBin.path) {
+                Self.stripQuarantine(bundleDir)
+                if Self.binaryRunsCleanly(bundleBin.path, args: ["--version"]) {
+                    Self.ensureSymlink(at: symlinkDst, to: bundleBin)
+                    return "Ready"
+                }
             }
-            let url = URL(string: "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos")!
-            try Self.downloadFileSync(from: url, to: dst, executable: true)
+
+            let url = URL(string: "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos.zip")!
+            let tmpZip = targetBinDir.appendingPathComponent("yt-dlp_macos.zip")
+            let stageDir = targetBinDir.appendingPathComponent("yt-dlp_stage", isDirectory: true)
+            defer {
+                try? FileManager.default.removeItem(at: tmpZip)
+                try? FileManager.default.removeItem(at: stageDir)
+            }
+            try Self.downloadFileSync(from: url, to: tmpZip, executable: false)
+            try? FileManager.default.removeItem(at: stageDir)
+            try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
+
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+            p.arguments = ["-xk", tmpZip.path, stageDir.path]
+            try p.run()
+            p.waitUntilExit()
+            if p.terminationStatus != 0 {
+                throw NSError(domain: "SnatchSetup", code: 5, userInfo: [NSLocalizedDescriptionKey: "Failed to unpack yt-dlp bundle"])
+            }
+
+            let stagedBin = stageDir.appendingPathComponent("yt-dlp_macos")
+            guard FileManager.default.fileExists(atPath: stagedBin.path) else {
+                throw NSError(domain: "SnatchSetup", code: 6, userInfo: [NSLocalizedDescriptionKey: "yt-dlp_macos binary missing in archive"])
+            }
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stagedBin.path)
+            Self.stripQuarantine(stageDir)
+
+            try? FileManager.default.removeItem(at: bundleDir)
+            try FileManager.default.moveItem(at: stageDir, to: bundleDir)
+            Self.stripQuarantine(bundleDir)
+            Self.ensureSymlink(at: symlinkDst, to: bundleBin)
+
+            guard Self.binaryRunsCleanly(bundleBin.path, args: ["--version"]) else {
+                throw NSError(domain: "SnatchSetup", code: 7, userInfo: [NSLocalizedDescriptionKey: "yt-dlp failed self-check after install"])
+            }
             return "Downloaded"
         }
         setStep("ytdlp", state: .done, detail: ytStatus, pct: 0.72)
@@ -238,8 +284,12 @@ final class InstallerEngine: ObservableObject {
         setStep("ffmpeg", state: .active, detail: "Installing standalone…", pct: 0.78)
         let ffStatus = try await runDetached { () throws -> String in
             let dst = targetBinDir.appendingPathComponent("ffmpeg")
-            if Self.binaryRunsCleanly(dst.path, args: ["-version"]) {
-                return "Ready"
+            if FileManager.default.isExecutableFile(atPath: dst.path) {
+                Self.stripQuarantine(dst)
+                Self.stripQuarantine(targetBinDir)
+                if Self.binaryRunsCleanly(dst.path, args: ["-version"]) {
+                    return "Ready"
+                }
             }
             #if arch(arm64)
             let urlStr = "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffmpeg.zip"
@@ -266,6 +316,8 @@ final class InstallerEngine: ObservableObject {
             try? FileManager.default.removeItem(at: dst)
             try FileManager.default.copyItem(at: found, to: dst)
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dst.path)
+            Self.stripQuarantine(dst)
+            Self.stripQuarantine(targetBinDir)
             return "Downloaded"
         }
         setStep("ffmpeg", state: .done, detail: ffStatus, pct: 0.88)
@@ -325,6 +377,22 @@ final class InstallerEngine: ObservableObject {
             code: 2,
             userInfo: [NSLocalizedDescriptionKey: "Missing bundled asset: \(filename)"]
         )
+    }
+
+    nonisolated private static func stripQuarantine(_ url: URL) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
+        p.arguments = ["-dr", "com.apple.quarantine", url.path]
+        p.standardOutput = Pipe()
+        p.standardError = Pipe()
+        try? p.run()
+        p.waitUntilExit()
+    }
+
+    nonisolated private static func ensureSymlink(at link: URL, to target: URL) {
+        let fm = FileManager.default
+        try? fm.removeItem(at: link)
+        try? fm.createSymbolicLink(atPath: link.path, withDestinationPath: target.path)
     }
 
     nonisolated private static func binaryRunsCleanly(_ path: String, args: [String]) -> Bool {

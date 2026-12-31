@@ -413,11 +413,51 @@ func downloadToFile(url, dst string, mode os.FileMode) error {
 }
 
 func ensureYtDlp(binDir string) (string, error) {
+	if runtime.GOOS == "darwin" {
+		bundleDir := filepath.Join(binDir, "yt-dlp-bundle")
+		bundleBin := filepath.Join(bundleDir, "yt-dlp_macos")
+		symlinkDst := filepath.Join(binDir, "yt-dlp")
+
+		if info, err := os.Stat(bundleBin); err == nil && !info.IsDir() {
+			_ = exec.Command("/usr/bin/xattr", "-dr", "com.apple.quarantine", bundleDir).Run()
+			if exec.Command(bundleBin, "--version").Run() == nil {
+				_ = os.Remove(symlinkDst)
+				_ = os.Symlink(bundleBin, symlinkDst)
+				return "Ready", nil
+			}
+		}
+
+		tmpZip := filepath.Join(binDir, "yt-dlp_macos.zip")
+		stageDir := filepath.Join(binDir, "yt-dlp_stage")
+		defer os.Remove(tmpZip)
+		defer os.RemoveAll(stageDir)
+
+		dlURL := "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos.zip"
+		if err := downloadToFile(dlURL, tmpZip, 0o644); err != nil {
+			return "", err
+		}
+		_ = os.RemoveAll(stageDir)
+		if err := os.MkdirAll(stageDir, 0o755); err != nil {
+			return "", err
+		}
+		if err := exec.Command("/usr/bin/ditto", "-xk", tmpZip, stageDir).Run(); err != nil {
+			return "", fmt.Errorf("failed to unpack yt-dlp bundle: %w", err)
+		}
+		_ = os.Chmod(filepath.Join(stageDir, "yt-dlp_macos"), 0o755)
+		_ = exec.Command("/usr/bin/xattr", "-dr", "com.apple.quarantine", stageDir).Run()
+		_ = os.RemoveAll(bundleDir)
+		if err := os.Rename(stageDir, bundleDir); err != nil {
+			return "", err
+		}
+		_ = exec.Command("/usr/bin/xattr", "-dr", "com.apple.quarantine", bundleDir).Run()
+		_ = os.Remove(symlinkDst)
+		_ = os.Symlink(bundleBin, symlinkDst)
+		return "Downloaded", nil
+	}
+
 	name := "yt-dlp"
 	dlURL := "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp"
-	if runtime.GOOS == "darwin" {
-		dlURL = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos"
-	} else if runtime.GOOS == "windows" {
+	if runtime.GOOS == "windows" {
 		name = "yt-dlp.exe"
 		dlURL = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"
 	}

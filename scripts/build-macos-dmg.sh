@@ -73,6 +73,8 @@ cat > "$APP_DIR/Contents/Info.plist" <<EOF
   <string>APPL</string>
   <key>LSMinimumSystemVersion</key>
   <string>13.0</string>
+  <key>LSFileQuarantineEnabled</key>
+  <false/>
   <key>NSHighResolutionCapable</key>
   <true/>
 </dict>
