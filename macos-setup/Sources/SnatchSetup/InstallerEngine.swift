@@ -234,14 +234,11 @@ final class InstallerEngine: ObservableObject {
         }
         setStep("ytdlp", state: .done, detail: ytStatus, pct: 0.72)
 
-        // 4. Bootstrap static ffmpeg (reuses existing if present)
-        setStep("ffmpeg", state: .active, detail: "Checking…", pct: 0.78)
-        let ffStatus = await runDetachedBestEffort { () -> String in
-            if Self.findExistingBinary("ffmpeg", extras: [
-                targetBinDir.appendingPathComponent("ffmpeg").path,
-                "/opt/homebrew/bin/ffmpeg",
-                "/usr/local/bin/ffmpeg",
-            ]) != nil {
+        // 4. Bootstrap static ffmpeg strictly into ~/.snatch/bin/ffmpeg (never rely on machine ffmpeg)
+        setStep("ffmpeg", state: .active, detail: "Installing standalone…", pct: 0.78)
+        let ffStatus = try await runDetached { () throws -> String in
+            let dst = targetBinDir.appendingPathComponent("ffmpeg")
+            if Self.binaryRunsCleanly(dst.path, args: ["-version"]) {
                 return "Ready"
             }
             #if arch(arm64)
@@ -249,32 +246,27 @@ final class InstallerEngine: ObservableObject {
             #else
             let urlStr = "https://ffmpeg.martin-riedl.de/redirect/latest/macos/amd64/release/ffmpeg.zip"
             #endif
-            guard let url = URL(string: urlStr) else { return "Optional" }
+            let url = URL(string: urlStr)!
             let tmpZip = targetBinDir.appendingPathComponent("ffmpeg.zip")
             let tmpDir = targetBinDir.appendingPathComponent("ffmpeg_stage", isDirectory: true)
             defer {
                 try? FileManager.default.removeItem(at: tmpZip)
                 try? FileManager.default.removeItem(at: tmpDir)
             }
-            do {
-                try Self.downloadFileSync(from: url, to: tmpZip, executable: false)
-                try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
-                let p = Process()
-                p.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
-                p.arguments = ["-xk", tmpZip.path, tmpDir.path]
-                try p.run()
-                p.waitUntilExit()
-                if let found = Self.findFileNamed("ffmpeg", under: tmpDir) {
-                    let dst = targetBinDir.appendingPathComponent("ffmpeg")
-                    try? FileManager.default.removeItem(at: dst)
-                    try FileManager.default.copyItem(at: found, to: dst)
-                    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dst.path)
-                    return "Downloaded"
-                }
-            } catch {
-                return "Skipped"
+            try Self.downloadFileSync(from: url, to: tmpZip, executable: false)
+            try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+            p.arguments = ["-xk", tmpZip.path, tmpDir.path]
+            try p.run()
+            p.waitUntilExit()
+            guard let found = Self.findFileNamed("ffmpeg", under: tmpDir) else {
+                throw NSError(domain: "SnatchSetup", code: 4, userInfo: [NSLocalizedDescriptionKey: "ffmpeg binary missing in archive"])
             }
-            return "Skipped"
+            try? FileManager.default.removeItem(at: dst)
+            try FileManager.default.copyItem(at: found, to: dst)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dst.path)
+            return "Downloaded"
         }
         setStep("ffmpeg", state: .done, detail: ffStatus, pct: 0.88)
 

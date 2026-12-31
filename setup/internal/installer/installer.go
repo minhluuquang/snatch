@@ -441,12 +441,12 @@ func ensureFFmpeg(binDir string) (string, error) {
 		name = "ffmpeg.exe"
 	}
 
-	if existing := findExisting(name, []string{
-		filepath.Join(binDir, name),
-		"/opt/homebrew/bin/ffmpeg",
-		"/usr/local/bin/ffmpeg",
-	}); existing != "" {
-		return "Ready", nil
+	// Strictly use Snatch's own managed static ffmpeg (never rely on machine ffmpeg)
+	dst := filepath.Join(binDir, name)
+	if info, err := os.Stat(dst); err == nil && !info.IsDir() {
+		if exec.Command(dst, "-version").Run() == nil {
+			return "Ready", nil
+		}
 	}
 
 	var zipURL string
@@ -460,7 +460,7 @@ func ensureFFmpeg(binDir string) (string, error) {
 	case "windows":
 		zipURL = "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
 	default:
-		return "Optional", nil
+		return "", errors.New("unsupported platform for static ffmpeg download")
 	}
 
 	tmpZip := filepath.Join(binDir, "ffmpeg.zip")
@@ -475,7 +475,6 @@ func ensureFFmpeg(binDir string) (string, error) {
 	}
 	defer zr.Close()
 
-	dst := filepath.Join(binDir, name)
 	for _, f := range zr.File {
 		base := filepath.Base(f.Name)
 		if strings.EqualFold(base, name) && !f.FileInfo().IsDir() {
@@ -483,7 +482,8 @@ func ensureFFmpeg(binDir string) (string, error) {
 			if err != nil {
 				return "", err
 			}
-			out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
+			tmpBin := dst + ".tmp"
+			out, err := os.OpenFile(tmpBin, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
 			if err != nil {
 				rc.Close()
 				return "", err
@@ -492,7 +492,12 @@ func ensureFFmpeg(binDir string) (string, error) {
 			out.Close()
 			rc.Close()
 			if cerr != nil {
+				_ = os.Remove(tmpBin)
 				return "", cerr
+			}
+			if err := os.Rename(tmpBin, dst); err != nil {
+				_ = os.Remove(tmpBin)
+				return "", err
 			}
 			return "Downloaded", nil
 		}

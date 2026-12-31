@@ -90,30 +90,14 @@ func DefaultExtensionDir() string {
 	}
 }
 
-func ensureRichPath() {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		if u, uerr := user.Current(); uerr == nil {
-			home = u.HomeDir
-		}
-	}
-	extras := []string{
-		filepath.Join(SnatchDataDir(), "bin"),
-	}
-	if runtime.GOOS != "windows" {
-		extras = append(extras,
-			"/opt/homebrew/bin",
-			"/usr/local/bin",
-			filepath.Join(home, ".local", "bin"),
-		)
-	}
+func ensureManagedPath() {
+	binDir := filepath.Join(SnatchDataDir(), "bin")
 	cur := os.Getenv("PATH")
-	parts := append(extras, cur)
-	_ = os.Setenv("PATH", strings.Join(parts, string(os.PathListSeparator)))
+	_ = os.Setenv("PATH", binDir+string(os.PathListSeparator)+cur)
 }
 
 func NewRunner() *Runner {
-	ensureRichPath()
+	ensureManagedPath()
 
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
@@ -134,54 +118,33 @@ func NewRunner() *Runner {
 		ffName = "ffmpeg.exe"
 	}
 
+	// Strictly use Snatch's own managed binaries in ~/.snatch/bin (or %LOCALAPPDATA%\Snatch\bin)
+	// so machine-installed Python/Homebrew/broken binaries can never break Snatch.
+	ytPath := os.Getenv("SNATCH_YTDLP_PATH")
+	if ytPath == "" {
+		ytPath = verifyManagedBinary(filepath.Join(binDir, ytName), "--version")
+	}
+	ffPath := os.Getenv("SNATCH_FFMPEG_PATH")
+	if ffPath == "" {
+		ffPath = verifyManagedBinary(filepath.Join(binDir, ffName), "-version")
+	}
+
 	return &Runner{
-		YtDlpPath: findWorkingYtDlp(ytName, []string{
-			filepath.Join(binDir, ytName),
-			"/opt/homebrew/bin/yt-dlp",
-			"/usr/local/bin/yt-dlp",
-			filepath.Join(home, ".local", "bin", ytName),
-		}),
-		FFmpegPath: findBinaryPreferLocal(ffName, []string{
-			filepath.Join(binDir, ffName),
-			"/opt/homebrew/bin/ffmpeg",
-			"/usr/local/bin/ffmpeg",
-		}),
+		YtDlpPath:   ytPath,
+		FFmpegPath:  ffPath,
 		DownloadDir: dlDir,
 	}
 }
 
-func findBinaryPreferLocal(name string, preferred []string) string {
-	for _, candidate := range preferred {
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			return candidate
-		}
+func verifyManagedBinary(path, versionFlag string) string {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() {
+		return ""
 	}
-	if p, err := exec.LookPath(name); err == nil {
-		return p
+	if exec.Command(path, versionFlag).Run() != nil {
+		return ""
 	}
-	return ""
-}
-
-func findWorkingYtDlp(name string, preferred []string) string {
-	seen := make(map[string]bool)
-	candidates := append([]string(nil), preferred...)
-	if p, err := exec.LookPath(name); err == nil {
-		candidates = append(candidates, p)
-	}
-	for _, c := range candidates {
-		if c == "" || seen[c] {
-			continue
-		}
-		seen[c] = true
-		info, err := os.Stat(c)
-		if err != nil || info.IsDir() {
-			continue
-		}
-		if exec.Command(c, "--version").Run() == nil {
-			return c
-		}
-	}
-	return ""
+	return path
 }
 
 func cleanYtDlpError(stderr []byte) string {
