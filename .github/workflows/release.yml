@@ -145,22 +145,22 @@ jobs:
           name: extension-bundle
           path: .
 
-      - name: Build Universal macOS SwiftUI DMG
+      - name: Build Universal macOS SwiftUI Installer Bundle
         env:
           SNATCH_VERSION: ${{ needs.build-extension.outputs.version }}
         run: |
-          chmod +x scripts/build-macos-dmg.sh scripts/render-dmg-bg.swift
-          ./scripts/build-macos-dmg.sh
-          ls -lh release/*.dmg
+          chmod +x scripts/build-macos-zip.sh
+          ./scripts/build-macos-zip.sh
+          ls -lh release/Snatch-Setup-macOS.zip
 
       # Future: plug in APPLE_CERT_P12 + APPLE_NOTARY_KEY here to sign & notarize DMGs
 
       - uses: actions/upload-artifact@v4
         with:
           name: macos-installers
-          path: release/*.dmg
+          path: release/Snatch-Setup-macOS.zip
 
-  # Attach macOS Universal DMG to the already-published release once macos-15 finishes
+  # Attach macOS Universal ZIP to the already-published release once macos-15 finishes
   publish-macos:
     needs: [build-extension, build-macos, publish-core]
     runs-on: ubuntu-latest
@@ -170,10 +170,10 @@ jobs:
           name: macos-installers
           path: out
 
-      - name: Upload macOS DMG to GitHub Release
+      - name: Upload macOS Installer Bundle to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ needs.build-extension.outputs.tag }}"
           ls -lh out/
-          gh release upload "$TAG" out/*.dmg --clobber --repo "${{ github.repository }}"
+          gh release upload "$TAG" out/Snatch-Setup-macOS.zip --clobber --repo "${{ github.repository }}"

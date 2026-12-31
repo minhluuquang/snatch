@@ -40,14 +40,18 @@ cp "$SWIFT_BIN" "$APP_DIR/Contents/MacOS/SnatchSetup"
 cp "$STAGE_DIR/extension.zip" "$APP_DIR/Contents/Resources/extension.zip"
 cp "$STAGE_DIR/snatch-helper" "$APP_DIR/Contents/Resources/snatch-helper"
 
-# Generate macOS .icns icon
+# Generate Retina macOS .icns icon
 ICONSET="$STAGE_DIR/Snatch.iconset"
 mkdir -p "$ICONSET"
-SRC_ICON="$ROOT_DIR/extension/public/icons/icon128.png"
-for sz in 16 32 64 128; do
+SRC_ICON="$ROOT_DIR/assets/icon-macos-1024.png"
+if [[ ! -f "$SRC_ICON" ]]; then
+  SRC_ICON="$ROOT_DIR/assets/icon-1024.png"
+fi
+for sz in 16 32 128 256 512; do
   sips -z "$sz" "$sz" "$SRC_ICON" --out "$ICONSET/icon_${sz}x${sz}.png" >/dev/null 2>&1 || true
+  sz2=$((sz * 2))
+  sips -z "$sz2" "$sz2" "$SRC_ICON" --out "$ICONSET/icon_${sz}x${sz}@2x.png" >/dev/null 2>&1 || true
 done
-cp "$SRC_ICON" "$ICONSET/icon_128x128@2x.png"
 iconutil -c icns "$ICONSET" -o "$APP_DIR/Contents/Resources/Snatch.icns" 2>/dev/null || true
 
 cat > "$APP_DIR/Contents/Info.plist" <<EOF

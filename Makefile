@@ -1,4 +1,4 @@
-.PHONY: all build-extension build-helper build-dmg release-macos install-host test clean pack-release
+.PHONY: all build-extension build-helper build-macos build-dmg release-macos install-host test clean pack-release
 
 UNAME_S := $(shell uname -s)
 
@@ -17,15 +17,19 @@ else
 	cd helper && go build -trimpath -ldflags="-s -w" -o ../bin/snatch-helper ./cmd/snatch-helper
 endif
 
+build-macos: build-extension
+	chmod +x scripts/build-macos-zip.sh
+	./scripts/build-macos-zip.sh
+
 build-dmg: build-extension
 	chmod +x scripts/build-macos-dmg.sh scripts/render-dmg-bg.swift
 	./scripts/build-macos-dmg.sh
 
-# Fast local macOS DMG build & direct upload (skip GitHub macOS runner queue)
+# Fast local macOS bundle build & direct upload (skip GitHub macOS runner queue)
 release-macos:
-	@test -n "$(TAG)" || (echo "Usage: TAG=v0.5.0 make release-macos" && exit 1)
-	SNATCH_VERSION="$(TAG:v%=%)" $(MAKE) build-dmg
-	gh release upload "$(TAG)" release/Snatch-Setup-macOS.dmg --clobber
+	@test -n "$(TAG)" || (echo "Usage: TAG=v0.5.6 make release-macos" && exit 1)
+	SNATCH_VERSION="$(TAG:v%=%)" $(MAKE) build-macos
+	gh release upload "$(TAG)" release/Snatch-Setup-macOS.zip --clobber
 
 install-host: build-helper
 	chmod +x scripts/install-native-host.sh

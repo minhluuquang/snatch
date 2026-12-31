@@ -1,15 +1,26 @@
-# Snatch
+<p align="center">
+  <img src="assets/icon-1024.png" width="96" height="96" alt="Snatch Logo" style="border-radius: 22px;" />
+</p>
 
-Minimalist, one-click Chrome video downloader for **YouTube**, **X**, and 1,000+ sites with built-in **1-click updates**.
+<h1 align="center">Snatch</h1>
 
-## Install (macOS & Windows)
+<p align="center">
+  Minimalist, one-click Chrome video downloader for <strong>YouTube</strong>, <strong>X</strong>, and 1,000+ sites — with built-in <strong>1-click updates</strong>.
+</p>
 
-Download the latest installer from [**GitHub Releases**](https://github.com/minhluuquang/snatch/releases/latest):
+## Install
 
-- **macOS (Apple Silicon & Intel — Universal):** `Snatch-Setup-macOS.dmg`
-- **Windows:** `Snatch-Setup-Windows-x64.exe`
+### macOS (Apple Silicon & Intel — Zero Warnings)
+Open **Terminal** and run:
 
-> **Unsigned build note:** Until code-signing certificates are added, macOS users can **Right-click → Open** on `Snatch Setup` (or run `xattr -cr "Snatch Setup.app"`), and Windows users can click **More info → Run anyway** on SmartScreen.
+```bash
+curl -fsSL https://raw.githubusercontent.com/minhluuquang/snatch/main/install.sh | bash
+```
+
+This launches the native **Snatch Setup** wizard directly with zero Gatekeeper prompts.
+
+### Windows
+Download `Snatch-Setup-Windows-x64.exe` from [**GitHub Releases**](https://github.com/minhluuquang/snatch/releases/latest) (if SmartScreen appears, click **More info → Run anyway**).
 
 ### What Snatch Setup Does Automatically
 1. Unpacks the Snatch extension into a permanent folder.

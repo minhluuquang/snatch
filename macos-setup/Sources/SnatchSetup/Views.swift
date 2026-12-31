@@ -56,18 +56,10 @@ struct BrandHeader: View {
     var body: some View {
         HStack {
             HStack(spacing: 10) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(Theme.surface)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .stroke(Theme.borderStrong, lineWidth: 1)
-                        )
-                    Image(systemName: "arrow.down.to.line")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(Theme.accent)
-                }
-                .frame(width: 32, height: 32)
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .interpolation(.high)
+                    .frame(width: 34, height: 34)
 
                 Text("Snatch")
                     .font(.system(size: 16, weight: .semibold))

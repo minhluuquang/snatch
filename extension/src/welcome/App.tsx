@@ -89,17 +89,13 @@ export function App() {
       <div className="container">
         <header className="top">
           <div className="brand">
-            <div className="logo">
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-                <path
-                  d="M8 2.25v7.5m0 0L4.75 6.5M8 9.75l3.25-3.25M3 13h10"
-                  stroke="currentColor"
-                  strokeWidth="1.75"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </div>
+            <img
+              className="logo-img"
+              src={chrome.runtime.getURL("icons/icon128.png")}
+              width={34}
+              height={34}
+              alt="Snatch"
+            />
             <span className="brand-name">Snatch</span>
           </div>
 
