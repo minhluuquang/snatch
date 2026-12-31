@@ -56,6 +56,9 @@ interface NativeBrowserDownload {
   qualityLabel: string;
   lastBytes: number;
   lastTime: number;
+  smoothBps: number;
+  lastSpeed: string;
+  lastEta: string;
   fallbackTried: boolean;
 }
 const browserDownloadsByJob = new Map<string, NativeBrowserDownload>();
@@ -139,6 +142,18 @@ function formatSpeedBps(bps: number): string {
   return `${Math.round(bps)} B/s`;
 }
 
+function formatEtaSec(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0 || sec > 86400) return "";
+  const total = Math.round(sec);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  }
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
 function ensureBrowserDownloadPoller(): void {
   if (browserPollTimer !== null) return;
   browserPollTimer = setInterval(() => {
@@ -157,17 +172,35 @@ function ensureBrowserDownloadPoller(): void {
         const total = item.totalBytes > 0 ? item.totalBytes : 0;
         const pct = total > 0 ? Math.min(99, (item.bytesReceived / total) * 100) : 10;
         const dt = (now - entry.lastTime) / 1000;
-        let speed = "";
-        if (dt >= 0.2 && item.bytesReceived >= entry.lastBytes) {
-          speed = formatSpeedBps((item.bytesReceived - entry.lastBytes) / dt);
+        const deltaBytes = item.bytesReceived - entry.lastBytes;
+
+        if (dt >= 0.4 && deltaBytes > 0) {
+          const instantBps = deltaBytes / dt;
+          entry.smoothBps =
+            entry.smoothBps > 0
+              ? entry.smoothBps * 0.65 + instantBps * 0.35
+              : instantBps;
           entry.lastBytes = item.bytesReceived;
           entry.lastTime = now;
+          entry.lastSpeed = formatSpeedBps(entry.smoothBps);
+          if (total > item.bytesReceived && entry.smoothBps > 0) {
+            entry.lastEta = formatEtaSec((total - item.bytesReceived) / entry.smoothBps);
+          }
+        } else if (dt >= 3.0 && deltaBytes === 0 && entry.smoothBps > 0) {
+          // Gentle decay only on genuine multi-second stalls — never blink to empty
+          entry.smoothBps *= 0.5;
+          entry.lastTime = now;
+          if (entry.smoothBps >= 1024) {
+            entry.lastSpeed = formatSpeedBps(entry.smoothBps);
+          }
         }
+
         queueJobPatch({
           id: entry.jobId,
           status: "downloading",
           progress: pct,
-          speed,
+          speed: entry.lastSpeed || undefined,
+          eta: entry.lastEta || undefined,
           filesize: total || undefined,
         });
       });
@@ -202,6 +235,9 @@ async function startBrowserDownload(opts: {
     qualityLabel: opts.qualityLabel,
     lastBytes: 0,
     lastTime: Date.now(),
+    smoothBps: 0,
+    lastSpeed: "",
+    lastEta: "",
     fallbackTried: false,
   };
   browserDownloadsByJob.set(opts.jobId, entry);
@@ -374,10 +410,16 @@ async function flushJobPatches(): Promise<void> {
     const idx = jobs.findIndex((j) => j.id === patch.id);
     if (idx >= 0) {
       const prev = jobs[idx];
+      const nextStatus = patch.status ?? prev.status;
+      const keepTelemetry = nextStatus === "downloading";
       jobs[idx] = {
         ...prev,
         ...patch,
         title: patch.title ? patch.title : prev.title,
+        speed: keepTelemetry
+          ? patch.speed || prev.speed
+          : patch.speed || undefined,
+        eta: keepTelemetry ? patch.eta || prev.eta : patch.eta || undefined,
       };
     } else {
       jobs.unshift({
@@ -399,10 +441,14 @@ function queueJobPatch(
   immediate = false
 ): void {
   const existing = pendingJobPatches.get(patch.id);
+  const nextStatus = patch.status ?? existing?.status;
+  const keepTelemetry = nextStatus === "downloading";
   pendingJobPatches.set(patch.id, {
     ...(existing ?? {}),
     ...patch,
     title: patch.title || existing?.title,
+    speed: keepTelemetry ? patch.speed || existing?.speed : patch.speed || undefined,
+    eta: keepTelemetry ? patch.eta || existing?.eta : patch.eta || undefined,
   });
 
   if (immediate) {
