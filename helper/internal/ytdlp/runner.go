@@ -39,14 +39,15 @@ type ProbeResult struct {
 }
 
 type ProgressUpdate struct {
-	Status     string
-	Title      string
-	Progress   float64
-	Speed      string
-	ETA        string
-	OutputPath string
-	Filesize   int64
-	Error      string
+	Status          string
+	Title           string
+	Progress        float64
+	Speed           string
+	ETA             string
+	DownloadedBytes int64
+	OutputPath      string
+	Filesize        int64
+	Error           string
 }
 
 type Runner struct {
@@ -454,7 +455,7 @@ func (r *Runner) Download(ctx context.Context, targetURL, formatID, referer, use
 		"--progress",
 		"--no-playlist",
 		"--print", "before_dl:SNATCH_META|%(title)s|%(format_id)s",
-		"--progress-template", "download:SNATCH|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s",
+		"--progress-template", "download:SNATCH|%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s",
 		"-f", formatID,
 		"-o", outputTmpl,
 		"--print", "after_move:SNATCH_DONE|%(filepath)s",
@@ -571,19 +572,37 @@ func (r *Runner) Download(ctx context.Context, targetURL, formatID, referer, use
 				}
 
 				spd := strings.TrimSpace(parts[2])
-				if spd == "Unknown B/s" || spd == "NA" {
+				if spd == "Unknown B/s" || spd == "NA" || spd == "N/A" {
 					spd = ""
 				}
 				eta := strings.TrimSpace(parts[3])
-				if eta == "Unknown" || eta == "NA" {
+				if eta == "Unknown" || eta == "NA" || eta == "N/A" {
 					eta = ""
 				}
+				var dlBytes, totalBytes int64
+				if len(parts) >= 5 {
+					if v, perr := strconv.ParseFloat(strings.TrimSpace(parts[4]), 64); perr == nil && v > 0 {
+						dlBytes = int64(v)
+					}
+				}
+				if len(parts) >= 6 {
+					if v, perr := strconv.ParseFloat(strings.TrimSpace(parts[5]), 64); perr == nil && v > 0 {
+						totalBytes = int64(v)
+					}
+				}
+				if totalBytes == 0 && len(parts) >= 7 {
+					if v, perr := strconv.ParseFloat(strings.TrimSpace(parts[6]), 64); perr == nil && v > 0 {
+						totalBytes = int64(v)
+					}
+				}
 				onProgress(ProgressUpdate{
-					Status:   "downloading",
-					Title:    resolvedTitle,
-					Progress: clampMonotonic(unified),
-					Speed:    spd,
-					ETA:      eta,
+					Status:          "downloading",
+					Title:           resolvedTitle,
+					Progress:        clampMonotonic(unified),
+					Speed:           spd,
+					ETA:             eta,
+					DownloadedBytes: dlBytes,
+					Filesize:        totalBytes,
 				})
 			}
 

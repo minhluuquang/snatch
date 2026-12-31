@@ -54,9 +54,8 @@ interface NativeBrowserDownload {
   title: string;
   formatId: string;
   qualityLabel: string;
-  lastBytes: number;
-  lastTime: number;
-  smoothBps: number;
+  startedAt: number;
+  samples: Array<{ t: number; bytes: number }>;
   lastSpeed: string;
   lastEta: string;
   fallbackTried: boolean;
@@ -137,21 +136,138 @@ function isDirectSingleFileMedia(url: string, sniffed?: SniffedEntry): boolean {
 
 function formatSpeedBps(bps: number): string {
   if (!Number.isFinite(bps) || bps <= 0) return "";
-  if (bps >= 1024 * 1024) return `${(bps / (1024 * 1024)).toFixed(1)} MiB/s`;
-  if (bps >= 1024) return `${Math.round(bps / 1024)} KiB/s`;
+  if (bps >= 1024 * 1024) return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
+  if (bps >= 1024) return `${Math.round(bps / 1024)} KB/s`;
   return `${Math.round(bps)} B/s`;
 }
 
 function formatEtaSec(sec: number): string {
   if (!Number.isFinite(sec) || sec <= 0 || sec > 86400) return "";
-  const total = Math.round(sec);
+  const total = Math.max(1, Math.round(sec));
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
   const s = total % 60;
   if (h > 0) {
-    return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+    return m > 0 ? `${h}h ${m}m left` : `${h}h left`;
   }
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  if (m > 0) {
+    return s > 0 && m < 10 ? `${m}m ${s}s left` : `${m} mins left`;
+  }
+  return `${s} secs left`;
+}
+
+function normalizeHelperSpeed(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const s = raw.trim().replace(/^~\s*/, "");
+  if (!s || /^unknown/i.test(s) || /^n\/?a$/i.test(s) || /^0(\.0+)?\s*b\/s$/i.test(s)) {
+    return undefined;
+  }
+  return s.replace(/MiB\/s/i, "MB/s").replace(/KiB\/s/i, "KB/s").replace(/GiB\/s/i, "GB/s");
+}
+
+function normalizeHelperEta(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const s = raw.trim();
+  if (!s || /^unknown/i.test(s) || /^n\/?a$/i.test(s)) return undefined;
+  const parts = s.split(":").map((p) => parseInt(p, 10));
+  if (parts.every((n) => Number.isFinite(n))) {
+    if (parts.length === 2) return formatEtaSec(parts[0] * 60 + parts[1]);
+    if (parts.length === 3) return formatEtaSec(parts[0] * 3600 + parts[1] * 60 + parts[2]);
+  }
+  return s;
+}
+
+function pollSingleBrowserDownload(entry: NativeBrowserDownload, now: number): void {
+  chrome.downloads.search({ id: entry.downloadId }, (items) => {
+    const item = items?.[0];
+    if (!item) return;
+
+    if (item.state === "complete") {
+      browserDownloadsByDlId.delete(entry.downloadId);
+      browserDownloadsByJob.delete(entry.jobId);
+      const outPath = item.filename || undefined;
+      if (outPath) completedBrowserDlIdByPath.set(outPath, entry.downloadId);
+      const total = item.fileSize > 0 ? item.fileSize : item.totalBytes > 0 ? item.totalBytes : undefined;
+      queueJobPatch(
+        {
+          id: entry.jobId,
+          title: entry.title,
+          status: "done",
+          progress: 100,
+          downloadedBytes: total,
+          outputPath: outPath,
+          filesize: total,
+        },
+        true
+      );
+      return;
+    }
+
+    if (item.state === "interrupted") {
+      browserDownloadsByDlId.delete(entry.downloadId);
+      browserDownloadsByJob.delete(entry.jobId);
+      queueJobPatch(
+        {
+          id: entry.jobId,
+          status: item.error === "USER_CANCELED" ? "cancelled" : "error",
+          error: item.error === "USER_CANCELED" ? "Cancelled" : friendlyErrorMessage(item.error || "Download interrupted"),
+        },
+        true
+      );
+      return;
+    }
+
+    const received = Math.max(0, item.bytesReceived || 0);
+    const total = item.totalBytes > 0 ? item.totalBytes : 0;
+    const pct = total > 0 ? Math.min(99, (received / total) * 100) : Math.max(1, Math.min(95, received > 0 ? 10 : 1));
+
+    // Maintain a 2.5s sliding window just like Chrome's built-in download speed estimator
+    entry.samples.push({ t: now, bytes: received });
+    const cutoff = now - 2500;
+    while (entry.samples.length > 2 && entry.samples[0].t < cutoff) {
+      entry.samples.shift();
+    }
+
+    let bps = 0;
+    const oldest = entry.samples[0];
+    const windowSec = (now - oldest.t) / 1000;
+    if (windowSec >= 0.25 && received > oldest.bytes) {
+      bps = (received - oldest.bytes) / windowSec;
+    } else if (received > 0) {
+      const elapsedSec = Math.max(0.25, (now - entry.startedAt) / 1000);
+      bps = received / elapsedSec;
+    }
+
+    if (bps > 0) {
+      entry.lastSpeed = formatSpeedBps(bps);
+    }
+
+    // Prefer Chrome's own estimatedEndTime when available, else compute from sliding speed
+    let eta = "";
+    if (item.estimatedEndTime) {
+      const remSec = (Date.parse(item.estimatedEndTime) - now) / 1000;
+      if (Number.isFinite(remSec) && remSec > 0) {
+        eta = formatEtaSec(remSec);
+      }
+    }
+    if (!eta && total > received && bps > 0) {
+      eta = formatEtaSec((total - received) / bps);
+    }
+    if (eta) {
+      entry.lastEta = eta;
+    }
+
+    queueJobPatch({
+      id: entry.jobId,
+      browserDownloadId: entry.downloadId,
+      status: "downloading",
+      progress: pct,
+      speed: entry.lastSpeed || undefined,
+      eta: entry.lastEta || undefined,
+      downloadedBytes: received > 0 ? received : undefined,
+      filesize: total || undefined,
+    });
+  });
 }
 
 function ensureBrowserDownloadPoller(): void {
@@ -166,46 +282,110 @@ function ensureBrowserDownloadPoller(): void {
     }
     const now = Date.now();
     for (const entry of Array.from(browserDownloadsByDlId.values())) {
-      chrome.downloads.search({ id: entry.downloadId }, (items) => {
-        const item = items?.[0];
-        if (!item || item.state !== "in_progress") return;
-        const total = item.totalBytes > 0 ? item.totalBytes : 0;
-        const pct = total > 0 ? Math.min(99, (item.bytesReceived / total) * 100) : 10;
-        const dt = (now - entry.lastTime) / 1000;
-        const deltaBytes = item.bytesReceived - entry.lastBytes;
-
-        if (dt >= 0.4 && deltaBytes > 0) {
-          const instantBps = deltaBytes / dt;
-          entry.smoothBps =
-            entry.smoothBps > 0
-              ? entry.smoothBps * 0.65 + instantBps * 0.35
-              : instantBps;
-          entry.lastBytes = item.bytesReceived;
-          entry.lastTime = now;
-          entry.lastSpeed = formatSpeedBps(entry.smoothBps);
-          if (total > item.bytesReceived && entry.smoothBps > 0) {
-            entry.lastEta = formatEtaSec((total - item.bytesReceived) / entry.smoothBps);
-          }
-        } else if (dt >= 3.0 && deltaBytes === 0 && entry.smoothBps > 0) {
-          // Gentle decay only on genuine multi-second stalls — never blink to empty
-          entry.smoothBps *= 0.5;
-          entry.lastTime = now;
-          if (entry.smoothBps >= 1024) {
-            entry.lastSpeed = formatSpeedBps(entry.smoothBps);
-          }
-        }
-
-        queueJobPatch({
-          id: entry.jobId,
-          status: "downloading",
-          progress: pct,
-          speed: entry.lastSpeed || undefined,
-          eta: entry.lastEta || undefined,
-          filesize: total || undefined,
-        });
-      });
+      pollSingleBrowserDownload(entry, now);
     }
-  }, 250);
+  }, 300);
+}
+
+// Re-attach to any active chrome.downloads jobs after MV3 service worker wakeup or reload
+async function rehydrateBrowserDownloads(): Promise<void> {
+  try {
+    const jobs = await getJobs();
+    const activeJobs = jobs.filter((j) => j.status === "downloading");
+    if (activeJobs.length === 0) return;
+
+    const allChromeDownloads = await chrome.downloads.search({
+      orderBy: ["-startTime"],
+      limit: 30,
+    });
+
+    const now = Date.now();
+    for (const job of activeJobs) {
+      if (browserDownloadsByJob.has(job.id)) continue;
+
+      const match =
+        (job.browserDownloadId !== undefined
+          ? allChromeDownloads.find((d) => d.id === job.browserDownloadId)
+          : undefined) ??
+        allChromeDownloads.find(
+          (d) =>
+            d.state === "in_progress" &&
+            (d.url === job.url || d.finalUrl === job.url)
+        ) ??
+        allChromeDownloads.find(
+          (d) =>
+            (d.url === job.url || d.finalUrl === job.url) &&
+            Math.abs(Date.parse(d.startTime) - job.createdAt) < 120_000
+        );
+
+      if (!match) continue;
+
+      if (match.state === "complete") {
+        const outPath = match.filename || undefined;
+        if (outPath) completedBrowserDlIdByPath.set(outPath, match.id);
+        const total =
+          match.fileSize > 0
+            ? match.fileSize
+            : match.totalBytes > 0
+              ? match.totalBytes
+              : undefined;
+        queueJobPatch(
+          {
+            id: job.id,
+            browserDownloadId: match.id,
+            status: "done",
+            progress: 100,
+            downloadedBytes: total,
+            outputPath: outPath,
+            filesize: total,
+          },
+          true
+        );
+        continue;
+      }
+
+      if (match.state === "interrupted") {
+        queueJobPatch(
+          {
+            id: job.id,
+            browserDownloadId: match.id,
+            status: match.error === "USER_CANCELED" ? "cancelled" : "error",
+            error:
+              match.error === "USER_CANCELED"
+                ? "Cancelled"
+                : friendlyErrorMessage(match.error || "Download interrupted"),
+          },
+          true
+        );
+        continue;
+      }
+
+      const startedMs = Date.parse(match.startTime) || job.createdAt || now;
+      const entry: NativeBrowserDownload = {
+        jobId: job.id,
+        downloadId: match.id,
+        url: job.url,
+        pageUrl: job.url,
+        title: job.title,
+        formatId: job.formatId,
+        qualityLabel: job.qualityLabel || "Best",
+        startedAt: startedMs,
+        samples: [{ t: now, bytes: match.bytesReceived || 0 }],
+        lastSpeed: job.speed || "",
+        lastEta: job.eta || "",
+        fallbackTried: true,
+      };
+      browserDownloadsByJob.set(job.id, entry);
+      browserDownloadsByDlId.set(match.id, entry);
+      pollSingleBrowserDownload(entry, now);
+    }
+
+    if (browserDownloadsByDlId.size > 0) {
+      ensureBrowserDownloadPoller();
+    }
+  } catch {
+    // Ignore transient wakeup errors
+  }
 }
 
 async function startBrowserDownload(opts: {
@@ -216,7 +396,7 @@ async function startBrowserDownload(opts: {
   formatId: string;
   qualityLabel: string;
   mimeType?: string;
-}): Promise<void> {
+}): Promise<number> {
   const ext = inferVideoExt(opts.url, opts.mimeType);
   const filename = sanitizeFilename(opts.title, ext);
   const downloadId = await chrome.downloads.download({
@@ -225,6 +405,7 @@ async function startBrowserDownload(opts: {
     conflictAction: "uniquify",
     saveAs: false,
   });
+  const now = Date.now();
   const entry: NativeBrowserDownload = {
     jobId: opts.jobId,
     downloadId,
@@ -233,9 +414,8 @@ async function startBrowserDownload(opts: {
     title: opts.title,
     formatId: opts.formatId,
     qualityLabel: opts.qualityLabel,
-    lastBytes: 0,
-    lastTime: Date.now(),
-    smoothBps: 0,
+    startedAt: now,
+    samples: [{ t: now, bytes: 0 }],
     lastSpeed: "",
     lastEta: "",
     fallbackTried: false,
@@ -243,11 +423,17 @@ async function startBrowserDownload(opts: {
   browserDownloadsByJob.set(opts.jobId, entry);
   browserDownloadsByDlId.set(downloadId, entry);
   ensureBrowserDownloadPoller();
+  return downloadId;
 }
 
 chrome.downloads.onChanged.addListener((delta) => {
   const entry = browserDownloadsByDlId.get(delta.id);
-  if (!entry) return;
+  if (!entry) {
+    if (delta.state?.current) {
+      void rehydrateBrowserDownloads();
+    }
+    return;
+  }
 
   if (delta.state?.current === "complete") {
     browserDownloadsByDlId.delete(delta.id);
@@ -420,6 +606,12 @@ async function flushJobPatches(): Promise<void> {
           ? patch.speed || prev.speed
           : patch.speed || undefined,
         eta: keepTelemetry ? patch.eta || prev.eta : patch.eta || undefined,
+        downloadedBytes:
+          patch.downloadedBytes !== undefined
+            ? patch.downloadedBytes
+            : prev.downloadedBytes,
+        filesize: patch.filesize ?? prev.filesize,
+        browserDownloadId: patch.browserDownloadId ?? prev.browserDownloadId,
       };
     } else {
       jobs.unshift({
@@ -484,8 +676,9 @@ function ensureNativePort(): chrome.runtime.Port {
           title: msg.title,
           status,
           progress: msg.progress ?? 0,
-          speed: msg.speed,
-          eta: msg.eta,
+          speed: normalizeHelperSpeed(msg.speed),
+          eta: normalizeHelperEta(msg.eta),
+          downloadedBytes: msg.downloadedBytes,
           outputPath: msg.outputPath,
           filesize: msg.filesize,
           error: msg.error ? friendlyErrorMessage(msg.error) : undefined,
@@ -879,6 +1072,7 @@ chrome.runtime.onMessage.addListener(
           }
 
           case "GET_STATE": {
+            await rehydrateBrowserDownloads();
             await flushJobPatches();
             const [helper, jobs, settings, stored] = await Promise.all([
               pingHelper(),
@@ -992,9 +1186,19 @@ chrome.runtime.onMessage.addListener(
               (forcedDirect || isDirectSingleFileMedia(targetUrl, selectedSniffed))
             ) {
               const jobId = makeId();
+              const downloadId = await startBrowserDownload({
+                jobId,
+                url: targetUrl,
+                pageUrl: tabUrl || pageUrl,
+                title,
+                formatId,
+                qualityLabel,
+                mimeType: selectedSniffed?.mimeType,
+              });
               queueJobPatch(
                 {
                   id: jobId,
+                  browserDownloadId: downloadId,
                   url: targetUrl,
                   title,
                   formatId: "direct",
@@ -1004,15 +1208,6 @@ chrome.runtime.onMessage.addListener(
                 },
                 true
               );
-              await startBrowserDownload({
-                jobId,
-                url: targetUrl,
-                pageUrl: tabUrl || pageUrl,
-                title,
-                formatId,
-                qualityLabel,
-                mimeType: selectedSniffed?.mimeType,
-              });
               sendResponse({ ok: true, jobId });
               return;
             }
@@ -1052,6 +1247,17 @@ chrome.runtime.onMessage.addListener(
               browserDownloadsByJob.delete(request.jobId);
               browserDownloadsByDlId.delete(browserEntry.downloadId);
               await chrome.downloads.cancel(browserEntry.downloadId).catch(() => {});
+              queueJobPatch(
+                { id: request.jobId, status: "cancelled", error: "Cancelled" },
+                true
+              );
+              sendResponse({ ok: true });
+              return;
+            }
+            const storedJobs = await getJobs();
+            const storedMatch = storedJobs.find((j) => j.id === request.jobId);
+            if (storedMatch?.browserDownloadId !== undefined) {
+              await chrome.downloads.cancel(storedMatch.browserDownloadId).catch(() => {});
               queueJobPatch(
                 { id: request.jobId, status: "cancelled", error: "Cancelled" },
                 true
@@ -1154,3 +1360,5 @@ chrome.runtime.onMessage.addListener(
     return true;
   }
 );
+
+void rehydrateBrowserDownloads();

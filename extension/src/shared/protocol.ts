@@ -85,6 +85,8 @@ export interface DownloadJob {
   progress: number; // 0..100
   speed?: string;
   eta?: string;
+  downloadedBytes?: number;
+  browserDownloadId?: number;
   outputPath?: string;
   filesize?: number;
   error?: string;
@@ -197,6 +199,7 @@ export interface NativeResponse {
   progress?: number;
   speed?: string;
   eta?: string;
+  downloadedBytes?: number;
   outputPath?: string;
   filesize?: number;
 }

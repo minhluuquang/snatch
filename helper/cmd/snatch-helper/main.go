@@ -137,11 +137,12 @@ func handleRequest(ch *messaging.Channel, runner *ytdlp.Runner, jobs *jobRegistr
 				JobID:      jobID,
 				Title:      u.Title,
 				Status:     u.Status,
-				Progress:   u.Progress,
-				Speed:      u.Speed,
-				ETA:        u.ETA,
-				OutputPath: u.OutputPath,
-				Filesize:   u.Filesize,
+				Progress:        u.Progress,
+				Speed:           u.Speed,
+				ETA:             u.ETA,
+				DownloadedBytes: u.DownloadedBytes,
+				OutputPath:      u.OutputPath,
+				Filesize:        u.Filesize,
 				Error:      u.Error,
 			})
 		})

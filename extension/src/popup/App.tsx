@@ -20,10 +20,45 @@ const QUALITY_OPTIONS: { value: DefaultQuality; label: string }[] = [
 
 function formatBytes(bytes?: number): string {
   if (!bytes || bytes <= 0) return "";
-  const mb = bytes / (1024 * 1024);
-  if (mb >= 1024) return `${(mb / 1024).toFixed(1)} GB`;
-  if (mb >= 10) return `${Math.round(mb)} MB`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${Math.round(kb)} KB`;
+  const mb = kb / 1024;
+  if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
+  if (mb >= 100) return `${Math.round(mb)} MB`;
   return `${mb.toFixed(1)} MB`;
+}
+
+function formatBrowserDownloadMeta(job: DownloadJob): string {
+  if (job.status === "error" || job.status === "cancelled") {
+    return job.error ?? "Failed";
+  }
+  if (job.status === "done") {
+    return [job.qualityLabel, formatBytes(job.filesize), "Saved"]
+      .filter(Boolean)
+      .join(" · ");
+  }
+  if (job.status === "merging") {
+    return [job.qualityLabel, "Merging…"].filter(Boolean).join(" · ");
+  }
+
+  // Browser-style download telemetry: "2.4 MB/s – 47.2 / 142 MB, 42 secs left"
+  const dlStr = formatBytes(job.downloadedBytes);
+  const totalStr = formatBytes(job.filesize);
+  const sizePart =
+    dlStr && totalStr ? `${dlStr} / ${totalStr}` : dlStr || totalStr || "";
+
+  if (job.speed || sizePart || job.eta) {
+    const left = [job.speed, sizePart].filter(Boolean).join(" – ");
+    if (left && job.eta) return `${left}, ${job.eta}`;
+    if (left) return left;
+    return [job.qualityLabel, `${Math.round(job.progress)}%`, job.eta]
+      .filter(Boolean)
+      .join(" · ");
+  }
+
+  return [job.qualityLabel, `${Math.round(job.progress)}%`]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 function cleanTabTitle(title?: string): string {
@@ -431,19 +466,7 @@ export function App() {
                 job.status === "queued" ||
                 job.status === "downloading" ||
                 job.status === "merging";
-              const metaParts =
-                job.status === "error" || job.status === "cancelled"
-                  ? [job.error ?? "Failed"]
-                  : job.status === "done"
-                    ? [job.qualityLabel, formatBytes(job.filesize), "Saved"].filter(Boolean)
-                    : [
-                        job.qualityLabel,
-                        job.status === "merging"
-                          ? "Merging…"
-                          : `${Math.round(job.progress)}%`,
-                        job.speed,
-                        job.eta ? `${job.eta}` : "",
-                      ].filter(Boolean);
+              const metaText = formatBrowserDownloadMeta(job);
 
               return (
                 <li key={job.id} className="job-row">
@@ -469,7 +492,7 @@ export function App() {
                     <div className="job-title" title={job.title}>
                       {job.title}
                     </div>
-                    <div className="job-meta">{metaParts.join(" · ")}</div>
+                    <div className="job-meta">{metaText}</div>
                     {active && (
                       <div className="progress-track">
                         <div

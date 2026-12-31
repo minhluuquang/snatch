@@ -51,11 +51,12 @@ type Response struct {
 	JobID         string      `json:"jobId,omitempty"`
 	Title         string      `json:"title,omitempty"`
 	Status        string      `json:"status,omitempty"`
-	Progress      float64     `json:"progress,omitempty"`
-	Speed         string      `json:"speed,omitempty"`
-	ETA           string      `json:"eta,omitempty"`
-	OutputPath    string      `json:"outputPath,omitempty"`
-	Filesize      int64       `json:"filesize,omitempty"`
+	Progress        float64     `json:"progress,omitempty"`
+	Speed           string      `json:"speed,omitempty"`
+	ETA             string      `json:"eta,omitempty"`
+	DownloadedBytes int64       `json:"downloadedBytes,omitempty"`
+	OutputPath      string      `json:"outputPath,omitempty"`
+	Filesize        int64       `json:"filesize,omitempty"`
 }
 
 // Channel wraps stdin/stdout with Chrome's 4-byte LE length-prefixed JSON framing.
