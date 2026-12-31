@@ -90,7 +90,31 @@ func DefaultExtensionDir() string {
 	}
 }
 
+func ensureRichPath() {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		if u, uerr := user.Current(); uerr == nil {
+			home = u.HomeDir
+		}
+	}
+	extras := []string{
+		filepath.Join(SnatchDataDir(), "bin"),
+	}
+	if runtime.GOOS != "windows" {
+		extras = append(extras,
+			"/opt/homebrew/bin",
+			"/usr/local/bin",
+			filepath.Join(home, ".local", "bin"),
+		)
+	}
+	cur := os.Getenv("PATH")
+	parts := append(extras, cur)
+	_ = os.Setenv("PATH", strings.Join(parts, string(os.PathListSeparator)))
+}
+
 func NewRunner() *Runner {
+	ensureRichPath()
+
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
 		if u, uerr := user.Current(); uerr == nil {
@@ -111,13 +135,13 @@ func NewRunner() *Runner {
 	}
 
 	return &Runner{
-		YtDlpPath: findBinary(ytName, []string{
+		YtDlpPath: findWorkingYtDlp(ytName, []string{
 			filepath.Join(binDir, ytName),
-			filepath.Join(home, ".local", "bin", ytName),
 			"/opt/homebrew/bin/yt-dlp",
 			"/usr/local/bin/yt-dlp",
+			filepath.Join(home, ".local", "bin", ytName),
 		}),
-		FFmpegPath: findBinary(ffName, []string{
+		FFmpegPath: findBinaryPreferLocal(ffName, []string{
 			filepath.Join(binDir, ffName),
 			"/opt/homebrew/bin/ffmpeg",
 			"/usr/local/bin/ffmpeg",
@@ -126,16 +150,56 @@ func NewRunner() *Runner {
 	}
 }
 
-func findBinary(name string, fallbacks []string) string {
-	if p, err := exec.LookPath(name); err == nil {
-		return p
-	}
-	for _, candidate := range fallbacks {
+func findBinaryPreferLocal(name string, preferred []string) string {
+	for _, candidate := range preferred {
 		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
 			return candidate
 		}
 	}
+	if p, err := exec.LookPath(name); err == nil {
+		return p
+	}
 	return ""
+}
+
+func findWorkingYtDlp(name string, preferred []string) string {
+	seen := make(map[string]bool)
+	candidates := append([]string(nil), preferred...)
+	if p, err := exec.LookPath(name); err == nil {
+		candidates = append(candidates, p)
+	}
+	for _, c := range candidates {
+		if c == "" || seen[c] {
+			continue
+		}
+		seen[c] = true
+		info, err := os.Stat(c)
+		if err != nil || info.IsDir() {
+			continue
+		}
+		if exec.Command(c, "--version").Run() == nil {
+			return c
+		}
+	}
+	return ""
+}
+
+func cleanYtDlpError(stderr []byte) string {
+	raw := strings.TrimSpace(string(stderr))
+	if raw == "" {
+		return "yt-dlp failed"
+	}
+	lines := strings.Split(raw, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if strings.HasPrefix(line, "ERROR:") {
+			return strings.TrimSpace(strings.TrimPrefix(line, "ERROR:"))
+		}
+		if strings.Contains(line, "Error:") {
+			return line
+		}
+	}
+	return lines[len(lines)-1]
 }
 
 func writeTempCookieJar(cookies []messaging.CookieEntry) (string, func()) {
@@ -265,7 +329,7 @@ func (r *Runner) Probe(targetURL, referer, userAgent, mediaID string, playlistIn
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && len(exitErr.Stderr) > 0 {
-			return nil, errors.New(strings.TrimSpace(string(exitErr.Stderr)))
+			return nil, errors.New(cleanYtDlpError(exitErr.Stderr))
 		}
 		return nil, err
 	}

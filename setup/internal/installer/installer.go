@@ -413,7 +413,6 @@ func downloadToFile(url, dst string, mode os.FileMode) error {
 }
 
 func ensureYtDlp(binDir string) (string, error) {
-	home, _ := os.UserHomeDir()
 	name := "yt-dlp"
 	dlURL := "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp"
 	if runtime.GOOS == "darwin" {
@@ -423,16 +422,13 @@ func ensureYtDlp(binDir string) (string, error) {
 		dlURL = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"
 	}
 
-	if existing := findExisting(name, []string{
-		filepath.Join(binDir, name),
-		filepath.Join(home, ".local", "bin", name),
-		"/opt/homebrew/bin/yt-dlp",
-		"/usr/local/bin/yt-dlp",
-	}); existing != "" {
-		return "Ready", nil
+	dst := filepath.Join(binDir, name)
+	if info, err := os.Stat(dst); err == nil && !info.IsDir() {
+		if exec.Command(dst, "--version").Run() == nil {
+			return "Ready", nil
+		}
 	}
 
-	dst := filepath.Join(binDir, name)
 	if err := downloadToFile(dlURL, dst, 0o755); err != nil {
 		return "", err
 	}

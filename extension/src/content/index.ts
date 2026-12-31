@@ -431,6 +431,8 @@ const SHADOW_STYLES = `
     align-items: center;
     gap: 8px;
     line-height: 1.4;
+    word-break: break-word;
+    overflow-wrap: anywhere;
   }
   .spinner {
     width: 13px;

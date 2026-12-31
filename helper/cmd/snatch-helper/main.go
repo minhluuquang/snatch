@@ -16,7 +16,7 @@ import (
 	"github.com/snatch-app/snatch-helper/internal/ytdlp"
 )
 
-const helperVersion = "0.5.0"
+const helperVersion = "0.5.1"
 
 func writeConnectionBeacon() {
 	dir := ytdlp.SnatchDataDir()

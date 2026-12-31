@@ -220,19 +220,15 @@ final class InstallerEngine: ObservableObject {
         }
         setStep("helper", state: .done, detail: "Installed", pct: 0.48)
 
-        // 3. Bootstrap yt-dlp (reuses existing if present)
-        setStep("ytdlp", state: .active, detail: "Checking…", pct: 0.56)
+        // 3. Bootstrap standalone yt-dlp_macos into ~/.snatch/bin/yt-dlp
+        // (Always prefer self-contained binary so Chrome's minimal launchd PATH never hits Xcode Python 3.9!)
+        setStep("ytdlp", state: .active, detail: "Installing standalone…", pct: 0.56)
         let ytStatus = try await runDetached { () throws -> String in
-            if Self.findExistingBinary("yt-dlp", extras: [
-                targetBinDir.appendingPathComponent("yt-dlp").path,
-                FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/yt-dlp").path,
-                "/opt/homebrew/bin/yt-dlp",
-                "/usr/local/bin/yt-dlp",
-            ]) != nil {
+            let dst = targetBinDir.appendingPathComponent("yt-dlp")
+            if Self.binaryRunsCleanly(dst.path, args: ["--version"]) {
                 return "Ready"
             }
             let url = URL(string: "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos")!
-            let dst = targetBinDir.appendingPathComponent("yt-dlp")
             try Self.downloadFileSync(from: url, to: dst, executable: true)
             return "Downloaded"
         }
@@ -337,6 +333,20 @@ final class InstallerEngine: ObservableObject {
             code: 2,
             userInfo: [NSLocalizedDescriptionKey: "Missing bundled asset: \(filename)"]
         )
+    }
+
+    nonisolated private static func binaryRunsCleanly(_ path: String, args: [String]) -> Bool {
+        guard FileManager.default.isExecutableFile(atPath: path) else { return false }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: path)
+        p.arguments = args
+        // Test with minimal launchd PATH (same as Chrome Native Messaging)
+        p.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": NSHomeDirectory()]
+        p.standardOutput = Pipe()
+        p.standardError = Pipe()
+        guard (try? p.run()) != nil else { return false }
+        p.waitUntilExit()
+        return p.terminationStatus == 0
     }
 
     nonisolated private static func findExistingBinary(_ name: String, extras: [String]) -> String? {
