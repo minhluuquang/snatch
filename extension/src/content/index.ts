@@ -23,6 +23,7 @@ const W_ERROR = 118;
 type PillMode = "idle" | "downloading" | "saved" | "error";
 
 interface DownloadReqPayload {
+  site?: "youtube" | "x" | "known" | "generic";
   url: string;
   mediaUrl?: string;
   mediaId?: string;
@@ -665,6 +666,7 @@ async function triggerDownload(
   try {
     const res = (await chrome.runtime.sendMessage({
       type: "START_DOWNLOAD",
+      site: opts.site,
       url: opts.url,
       mediaUrl: opts.mediaUrl,
       mediaId: opts.mediaId,
@@ -698,7 +700,13 @@ function closeMenu(ov: OverlayState): void {
 function renderQualityMenu(
   ov: OverlayState,
   probe: ProbeResult,
-  target: { url: string; mediaUrl?: string; mediaId?: string; playlistIndex?: number }
+  target: {
+    site?: "youtube" | "x" | "known" | "generic";
+    url: string;
+    mediaUrl?: string;
+    mediaId?: string;
+    playlistIndex?: number;
+  }
 ): void {
   ov.menu.innerHTML = "";
 
@@ -735,6 +743,7 @@ function renderQualityMenu(
       ev.stopPropagation();
       ev.preventDefault();
       void triggerDownload(ov, {
+        site: target.site,
         url: probe.webpageUrl || target.url,
         mediaUrl: target.mediaUrl,
         mediaId: probe.mediaId || target.mediaId,
@@ -964,6 +973,7 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
     const target = resolveVideoTarget(video);
     ov.lastTargetKey = `${target.url}#${target.mediaId ?? ""}:${target.playlistIndex ?? ""}`;
     void triggerDownload(ov, {
+      site: target.site,
       url: target.url,
       mediaUrl: target.mediaUrl,
       mediaId: target.mediaId,
@@ -997,6 +1007,7 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
     try {
       const response = (await chrome.runtime.sendMessage({
         type: "PROBE_VIDEO",
+        site: target.site,
         url: target.url,
         mediaUrl: target.mediaUrl,
         mediaId: target.mediaId,

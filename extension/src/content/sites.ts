@@ -1,11 +1,16 @@
+export type ResolvedSiteKind = "youtube" | "x" | "known" | "generic";
+
 export interface ResolvedVideoTarget {
-  site: "youtube" | "x" | "generic";
+  site: ResolvedSiteKind;
   url: string;
   mediaUrl?: string;
   mediaId?: string;
   playlistIndex?: number;
   titleHint?: string;
 }
+
+const KNOWN_YTDLP_HOST_RE =
+  /(^|\.)(tiktok\.com|instagram\.com|reddit\.com|redd\.it|vimeo\.com|twitch\.tv|facebook\.com|fb\.watch|bilibili\.com|dailymotion\.com|soundcloud\.com|loom\.com|streamable\.com)$/i;
 
 export function cleanYouTubeUrl(rawUrl: string): string | null {
   try {
@@ -61,6 +66,22 @@ export function cleanXStatusUrl(rawUrl: string): string | null {
   }
 }
 
+function extractDirectMediaUrl(video: HTMLVideoElement): string | undefined {
+  const candidates: string[] = [];
+  if (video.currentSrc) candidates.push(video.currentSrc);
+  if (video.src) candidates.push(video.src);
+  video.querySelectorAll<HTMLSourceElement>("source[src]").forEach((srcEl) => {
+    if (srcEl.src) candidates.push(srcEl.src);
+  });
+
+  for (const raw of candidates) {
+    if (/^https?:\/\//i.test(raw)) {
+      return raw;
+    }
+  }
+  return undefined;
+}
+
 function extractXMediaId(video: HTMLVideoElement): string | undefined {
   const regex =
     /\/(?:amplify_video_thumb|ext_tw_video_thumb|tweet_video_thumb|amplify_video|ext_tw_video|tweet_video)\/(\d+)\//i;
@@ -70,7 +91,6 @@ function extractXMediaId(video: HTMLVideoElement): string | undefined {
   if (video.currentSrc) candidates.push(video.currentSrc);
   if (video.src) candidates.push(video.src);
 
-  // Also inspect poster/thumbnail <img> elements inside the same video player wrapper
   const playerRoot = video.closest(
     '[data-testid="videoPlayer"], [data-testid="videoComponent"], [data-testid="previewInterstitial"]'
   );
@@ -91,14 +111,12 @@ function extractXVideoIndex(
   video: HTMLVideoElement,
   container: Element | null
 ): number | undefined {
-  // 1. Direct /status/<id>/video/<N> URL
   const urlMatch = window.location.pathname.match(/\/status\/\d+\/video\/(\d+)/);
   if (urlMatch?.[1]) {
     const n = parseInt(urlMatch[1], 10);
     if (n >= 1) return n;
   }
 
-  // 2. Position of this <video> inside its tweet/carousel container
   if (container) {
     const videos = Array.from(container.querySelectorAll("video"));
     const idx = videos.indexOf(video);
@@ -152,7 +170,6 @@ function resolveYouTubeVideo(video: HTMLVideoElement): ResolvedVideoTarget | nul
 function resolveXVideo(video: HTMLVideoElement): ResolvedVideoTarget | null {
   const mediaId = extractXMediaId(video);
 
-  // 1. Quoted tweet card
   const quoteCard = video.closest('[role="link"]');
   if (quoteCard) {
     const qLinks = quoteCard.querySelectorAll<HTMLAnchorElement>('a[href*="/status/"]');
@@ -171,7 +188,6 @@ function resolveXVideo(video: HTMLVideoElement): ResolvedVideoTarget | null {
     }
   }
 
-  // 2. Standard tweet article (home feed, detail page, slideshow/carousel)
   const article = video.closest('article[data-testid="tweet"], article');
   if (article) {
     const tweetText = article.querySelector('[data-testid="tweetText"]')?.textContent?.trim();
@@ -207,7 +223,6 @@ function resolveXVideo(video: HTMLVideoElement): ResolvedVideoTarget | null {
     }
   }
 
-  // 3. Direct tweet / video modal URL
   const fromLocation = cleanXStatusUrl(window.location.href);
   if (fromLocation) {
     return {
@@ -224,8 +239,7 @@ function resolveXVideo(video: HTMLVideoElement): ResolvedVideoTarget | null {
 
 export function resolveVideoTarget(video: HTMLVideoElement): ResolvedVideoTarget {
   const host = window.location.hostname.toLowerCase();
-  const rawSrc = video.currentSrc || video.src || "";
-  const mediaUrl = rawSrc && !rawSrc.startsWith("blob:") ? rawSrc : undefined;
+  const mediaUrl = extractDirectMediaUrl(video);
 
   if (/(^|\.)youtube\.com$|(^|\.)youtu\.be$/.test(host)) {
     const yt = resolveYouTubeVideo(video);
@@ -235,6 +249,15 @@ export function resolveVideoTarget(video: HTMLVideoElement): ResolvedVideoTarget
   if (/(^|\.)(x|twitter)\.com$/.test(host)) {
     const x = resolveXVideo(video);
     if (x) return { ...x, mediaUrl };
+  }
+
+  if (KNOWN_YTDLP_HOST_RE.test(host)) {
+    return {
+      site: "known",
+      url: window.location.href,
+      mediaUrl,
+      titleHint: cleanPageTitle() || "Video",
+    };
   }
 
   return {

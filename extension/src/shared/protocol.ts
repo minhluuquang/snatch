@@ -121,6 +121,7 @@ export type ExtensionRequest =
   | { type: "PING_HELPER" }
   | {
       type: "PROBE_VIDEO";
+      site?: "youtube" | "x" | "known" | "generic";
       url: string;
       mediaUrl?: string;
       mediaId?: string;
@@ -129,6 +130,7 @@ export type ExtensionRequest =
     }
   | {
       type: "START_DOWNLOAD";
+      site?: "youtube" | "x" | "known" | "generic";
       url: string;
       mediaUrl?: string;
       mediaId?: string;
