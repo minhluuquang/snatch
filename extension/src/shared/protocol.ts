@@ -129,6 +129,7 @@ export type ExtensionRequest =
       mediaId?: string;
       playlistIndex?: number;
       pageUrl?: string;
+      prefetch?: boolean;
     }
   | {
       type: "START_DOWNLOAD";

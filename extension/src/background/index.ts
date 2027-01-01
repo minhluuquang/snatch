@@ -20,7 +20,8 @@ import {
 import { syncToolbarIcon } from "./toolbarIcon";
 
 const UPDATE_ALARM_NAME = "snatch_check_update";
-const PROBE_CACHE_TTL_MS = 2 * 60 * 1000;
+const PROBE_CACHE_TTL_MS = 5 * 60 * 1000;
+const MAX_CONCURRENT_PREFETCHES = 2;
 const PROGRESS_FLUSH_MS = 120;
 const SNIFF_KEY_PREFIX = "snatch_sniff_";
 const MIN_DIRECT_VIDEO_BYTES = 30_000;
@@ -43,6 +44,8 @@ const pendingRequests = new Map<
 >();
 
 const probeCache = new Map<string, { at: number; probe: ProbeResult }>();
+const probeInFlight = new Map<string, Promise<ProbeResult>>();
+let activePrefetchCount = 0;
 const tabPathMap = new Map<number, string>();
 
 // Native chrome.downloads tracking for direct single-file generic media streams
@@ -993,12 +996,29 @@ async function probeWithFallback(
   playlistIndex: number | undefined,
   referer: string,
   tabId: number | undefined,
-  tabTitle?: string
+  tabTitle?: string,
+  isPrefetch = false
 ): Promise<ProbeResult> {
   const genericCandidates =
     site === "generic"
       ? await buildGenericCandidates(targetUrl, mediaUrl, tabId)
       : [];
+
+  // Fast path (0ms): on generic sites with a direct single-file MP4/WebM stream (not HLS/DASH),
+  // expose the browser's detected stream(s) immediately without waiting for yt-dlp.
+  if (
+    site === "generic" &&
+    genericCandidates.length > 0 &&
+    isDirectSingleFileMedia(genericCandidates[0].url, genericCandidates[0].sniffed)
+  ) {
+    const instant = buildFallbackDirectProbe(
+      genericCandidates,
+      tabTitle || "Video"
+    );
+    if (instant) {
+      return instant;
+    }
+  }
 
   const candidates =
     site === "generic"
@@ -1015,50 +1035,71 @@ async function probeWithFallback(
     return cached.probe;
   }
 
-  let lastErr: Error = new Error("Unable to detect video formats");
-  for (const candidateUrl of candidates) {
-    const cookies = await getCookiesForUrls([candidateUrl, referer, targetUrl]);
+  // Dedupe: if this exact video is already being probed (e.g. from hover prefetch), reuse it!
+  const existing = probeInFlight.get(cacheKey);
+  if (existing) {
+    return existing;
+  }
+
+  if (isPrefetch && activePrefetchCount >= MAX_CONCURRENT_PREFETCHES) {
+    throw new Error("Prefetch throttled");
+  }
+
+  const runProbe = (async (): Promise<ProbeResult> => {
+    if (isPrefetch) activePrefetchCount++;
     try {
-      const res = await sendNative({
-        action: "probe",
-        url: candidateUrl,
-        mediaId: candidateUrl === targetUrl ? mediaId : undefined,
-        playlistIndex: candidateUrl === targetUrl ? playlistIndex : undefined,
-        referer,
-        userAgent: navigator.userAgent,
-        cookies,
-      });
-      const probe: ProbeResult = res.probe ?? {
-        title: tabTitle || "Video",
-        webpageUrl: candidateUrl,
-        mediaId,
-        playlistIndex,
-        formats: [],
-      };
-      if (!probe.webpageUrl) {
-        probe.webpageUrl = candidateUrl;
+      let lastErr: Error = new Error("Unable to detect video formats");
+      for (const candidateUrl of candidates) {
+        const cookies = await getCookiesForUrls([candidateUrl, referer, targetUrl]);
+        try {
+          const res = await sendNative({
+            action: "probe",
+            url: candidateUrl,
+            mediaId: candidateUrl === targetUrl ? mediaId : undefined,
+            playlistIndex: candidateUrl === targetUrl ? playlistIndex : undefined,
+            referer,
+            userAgent: navigator.userAgent,
+            cookies,
+          });
+          const probe: ProbeResult = res.probe ?? {
+            title: tabTitle || "Video",
+            webpageUrl: candidateUrl,
+            mediaId,
+            playlistIndex,
+            formats: [],
+          };
+          if (!probe.webpageUrl) {
+            probe.webpageUrl = candidateUrl;
+          }
+          probeCache.set(cacheKey, { at: Date.now(), probe });
+          return probe;
+        } catch (err) {
+          lastErr = err instanceof Error ? err : new Error(String(err));
+        }
       }
-      probeCache.set(cacheKey, { at: Date.now(), probe });
-      return probe;
-    } catch (err) {
-      lastErr = err instanceof Error ? err : new Error(String(err));
-    }
-  }
 
-  // If yt-dlp couldn't probe (e.g. Cloudflare TLS check on same-domain media URL),
-  // expose the browser's detected direct MP4/WebM stream(s) cleanly in the quality menu.
-  if (site === "generic") {
-    const synthetic = buildFallbackDirectProbe(
-      genericCandidates,
-      tabTitle || "Video"
-    );
-    if (synthetic) {
-      probeCache.set(cacheKey, { at: Date.now(), probe: synthetic });
-      return synthetic;
-    }
-  }
+      // If yt-dlp couldn't probe (e.g. Cloudflare TLS check on same-domain media URL),
+      // expose the browser's detected direct MP4/WebM stream(s) cleanly in the quality menu.
+      if (site === "generic") {
+        const synthetic = buildFallbackDirectProbe(
+          genericCandidates,
+          tabTitle || "Video"
+        );
+        if (synthetic) {
+          probeCache.set(cacheKey, { at: Date.now(), probe: synthetic });
+          return synthetic;
+        }
+      }
 
-  throw lastErr;
+      throw lastErr;
+    } finally {
+      probeInFlight.delete(cacheKey);
+      if (isPrefetch) activePrefetchCount = Math.max(0, activePrefetchCount - 1);
+    }
+  })();
+
+  probeInFlight.set(cacheKey, runProbe);
+  return runProbe;
 }
 
 chrome.runtime.onMessage.addListener(
@@ -1109,7 +1150,8 @@ chrome.runtime.onMessage.addListener(
               request.playlistIndex,
               referer,
               sender.tab?.id,
-              sender.tab?.title
+              sender.tab?.title,
+              Boolean(request.prefetch)
             );
             sendResponse({ ok: true, probe });
             return;

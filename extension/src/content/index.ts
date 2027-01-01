@@ -8,6 +8,9 @@ import { resolveVideoTarget } from "./sites";
 const MIN_VIDEO_WIDTH = 200;
 const MIN_VIDEO_HEIGHT = 120;
 const HOVER_GRACE_MS = 260;
+const HOVER_PREFETCH_DELAY_MS = 180;
+const AUTO_PREFETCH_DELAY_MS = 450;
+const LOCAL_PROBE_TTL_MS = 5 * 60 * 1000;
 const SAVED_DISMISS_MS = 4500;
 const RING_CIRCUMFERENCE = 2 * Math.PI * 6.5; // r = 6.5 -> ~40.84
 
@@ -66,6 +69,11 @@ interface OverlayState {
   savedOutputPath: string | null;
   leaveTimer: number | null;
   dismissTimer: number | null;
+  prefetchTimer: number | null;
+  prefetchedKey: string;
+  prefetchedAt: number;
+  prefetchedProbe: ProbeResult | null;
+  prefetchPromise: Promise<ProbeResult | null> | null;
   lastRightX: number;
   lastTopY: number;
   lastWidth: number;
@@ -689,6 +697,113 @@ async function triggerDownload(
   }
 }
 
+function buildTargetKey(t: {
+  url: string;
+  mediaUrl?: string;
+  mediaId?: string;
+  playlistIndex?: number;
+}): string {
+  return `${t.url}|${t.mediaUrl ?? ""}#${t.mediaId ?? ""}:${t.playlistIndex ?? ""}`;
+}
+
+function isDedicatedVideoPage(): boolean {
+  const host = window.location.hostname.toLowerCase();
+  const path = window.location.pathname;
+  if (/(^|\.)youtube\.com$|(^|\.)youtu\.be$/.test(host)) {
+    return (
+      path === "/watch" ||
+      path.startsWith("/shorts/") ||
+      path.startsWith("/live/") ||
+      path.startsWith("/embed/")
+    );
+  }
+  if (/(^|\.)(x|twitter)\.com$/.test(host)) {
+    return /\/status\/\d+/.test(path);
+  }
+  // On generic/known sites, auto-prefetch only when the page has a single main video
+  return observedVideos.size <= 2;
+}
+
+function prefetchFormats(ov: OverlayState, force = false): Promise<ProbeResult | null> {
+  if (!ov.video.isConnected) return Promise.resolve(null);
+  const rect = ov.video.getBoundingClientRect();
+  if (rect.width < MIN_VIDEO_WIDTH || rect.height < MIN_VIDEO_HEIGHT) {
+    return Promise.resolve(null);
+  }
+
+  const target = resolveVideoTarget(ov.video);
+  if (!target.url) return Promise.resolve(null);
+  const key = buildTargetKey(target);
+
+  if (
+    !force &&
+    ov.prefetchedKey === key &&
+    ov.prefetchedProbe &&
+    Date.now() - ov.prefetchedAt < LOCAL_PROBE_TTL_MS
+  ) {
+    return Promise.resolve(ov.prefetchedProbe);
+  }
+
+  if (ov.prefetchPromise && ov.prefetchedKey === key) {
+    return ov.prefetchPromise;
+  }
+
+  ov.prefetchedKey = key;
+  let p!: Promise<ProbeResult | null>;
+  p = (async (): Promise<ProbeResult | null> => {
+    try {
+      const response = (await chrome.runtime.sendMessage({
+        type: "PROBE_VIDEO",
+        site: target.site,
+        url: target.url,
+        mediaUrl: target.mediaUrl,
+        mediaId: target.mediaId,
+        playlistIndex: target.playlistIndex,
+        pageUrl: window.location.href,
+        prefetch: true,
+      })) as { ok?: boolean; probe?: ProbeResult };
+
+      if (response?.ok && response.probe && ov.prefetchedKey === key) {
+        ov.prefetchedProbe = response.probe;
+        ov.prefetchedAt = Date.now();
+        return response.probe;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      if (ov.prefetchPromise === p) {
+        ov.prefetchPromise = null;
+      }
+    }
+  })();
+
+  ov.prefetchPromise = p;
+  return p;
+}
+
+function schedulePrefetch(ov: OverlayState, delayMs: number): void {
+  if (ov.prefetchTimer !== null) {
+    window.clearTimeout(ov.prefetchTimer);
+    ov.prefetchTimer = null;
+  }
+  if (delayMs <= 0) {
+    void prefetchFormats(ov);
+    return;
+  }
+  ov.prefetchTimer = window.setTimeout(() => {
+    ov.prefetchTimer = null;
+    void prefetchFormats(ov);
+  }, delayMs);
+}
+
+function cancelScheduledPrefetch(ov: OverlayState): void {
+  if (ov.prefetchTimer !== null) {
+    window.clearTimeout(ov.prefetchTimer);
+    ov.prefetchTimer = null;
+  }
+}
+
 function closeMenu(ov: OverlayState): void {
   if (!ov.menuOpen) return;
   ov.menuOpen = false;
@@ -921,6 +1036,11 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
     savedOutputPath: null,
     leaveTimer: null,
     dismissTimer: null,
+    prefetchTimer: null,
+    prefetchedKey: "",
+    prefetchedAt: 0,
+    prefetchedProbe: null,
+    prefetchPromise: null,
     lastRightX: -9999,
     lastTopY: -9999,
     lastWidth: W_COMPACT,
@@ -944,6 +1064,8 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
       ov.dismissTimer = null;
     }
     syncPillMorph(ov);
+    // Warm formats immediately when hovering the pill so clicking ▾ is instant
+    schedulePrefetch(ov, 0);
   });
 
   wrap.addEventListener("pointerleave", () => {
@@ -997,14 +1119,36 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
     }
 
     const target = resolveVideoTarget(video);
+    const key = buildTargetKey(target);
     ov.lastTargetKey = `${target.url}#${target.mediaId ?? ""}:${target.playlistIndex ?? ""}`;
     ov.menuOpen = true;
     ov.menu.classList.add("open");
     ov.chevronBtn.classList.add("open");
     syncPillMorph(ov);
+
+    // 0ms instant render when background prefetch already completed!
+    if (
+      ov.prefetchedKey === key &&
+      ov.prefetchedProbe &&
+      Date.now() - ov.prefetchedAt < LOCAL_PROBE_TTL_MS
+    ) {
+      renderQualityMenu(ov, ov.prefetchedProbe, target);
+      return;
+    }
+
     ov.menu.innerHTML = `<div class="menu-status"><span class="spinner"></span><span>Loading formats…</span></div>`;
 
     try {
+      // Join any in-flight prefetch for this video instead of spawning a second probe
+      if (ov.prefetchPromise && ov.prefetchedKey === key) {
+        const warmed = await ov.prefetchPromise;
+        if (!ov.menuOpen) return;
+        if (warmed) {
+          renderQualityMenu(ov, warmed, target);
+          return;
+        }
+      }
+
       const response = (await chrome.runtime.sendMessage({
         type: "PROBE_VIDEO",
         site: target.site,
@@ -1023,6 +1167,9 @@ function createOverlay(video: HTMLVideoElement): OverlayState {
         return;
       }
 
+      ov.prefetchedKey = key;
+      ov.prefetchedProbe = response.probe;
+      ov.prefetchedAt = Date.now();
       renderQualityMenu(ov, response.probe, target);
     } catch (err) {
       if (!ov.menuOpen) return;
@@ -1072,6 +1219,7 @@ function destroyOverlay(video: HTMLVideoElement): void {
   if (ov.activeJobId) activeJobToOverlay.delete(ov.activeJobId);
   if (ov.leaveTimer !== null) window.clearTimeout(ov.leaveTimer);
   if (ov.dismissTimer !== null) window.clearTimeout(ov.dismissTimer);
+  cancelScheduledPrefetch(ov);
   ov.host.remove();
   overlays.delete(video);
 }
@@ -1185,11 +1333,13 @@ function evaluatePointerHover(): void {
       if (!ov.videoHovered) {
         ov.videoHovered = true;
         syncPillMorph(ov);
+        schedulePrefetch(ov, HOVER_PREFETCH_DELAY_MS);
       }
       scheduleReposition();
     } else {
       const ov = overlays.get(video);
       if (ov && ov.videoHovered && ov.leaveTimer === null) {
+        cancelScheduledPrefetch(ov);
         ov.leaveTimer = window.setTimeout(() => {
           ov.leaveTimer = null;
           ov.videoHovered = false;
@@ -1206,13 +1356,19 @@ const intersectionObserver = new IntersectionObserver(
       const video = entry.target as HTMLVideoElement;
       if (entry.isIntersecting) {
         visibleVideos.add(video);
-        getOrCreateOverlay(video);
+        const ov = getOrCreateOverlay(video);
+        if (isDedicatedVideoPage()) {
+          schedulePrefetch(ov, AUTO_PREFETCH_DELAY_MS);
+        }
       } else {
         visibleVideos.delete(video);
         const ov = overlays.get(video);
-        if (ov && ov.videoHovered) {
-          ov.videoHovered = false;
-          syncPillMorph(ov);
+        if (ov) {
+          cancelScheduledPrefetch(ov);
+          if (ov.videoHovered) {
+            ov.videoHovered = false;
+            syncPillMorph(ov);
+          }
         }
       }
     }
@@ -1230,7 +1386,15 @@ function trackVideo(video: HTMLVideoElement): void {
   observedVideos.add(video);
   intersectionObserver.observe(video);
   resizeObserver.observe(video);
-  video.addEventListener("loadedmetadata", scheduleReposition, { passive: true });
+  const onVideoReady = () => {
+    scheduleReposition();
+    const ov = overlays.get(video);
+    if (ov && visibleVideos.has(video) && isDedicatedVideoPage()) {
+      schedulePrefetch(ov, AUTO_PREFETCH_DELAY_MS);
+    }
+  };
+  video.addEventListener("loadedmetadata", onVideoReady, { passive: true });
+  video.addEventListener("playing", onVideoReady, { passive: true });
 }
 
 function untrackVideo(video: HTMLVideoElement): void {
@@ -1308,6 +1472,11 @@ document.addEventListener("keydown", (ev) => {
 window.addEventListener("yt-navigate-finish", () => {
   for (const ov of overlays.values()) {
     if (ov.menuOpen) closeMenu(ov);
+    ov.prefetchedKey = "";
+    ov.prefetchedProbe = null;
+    if (visibleVideos.has(ov.video) && isDedicatedVideoPage()) {
+      schedulePrefetch(ov, AUTO_PREFETCH_DELAY_MS);
+    }
   }
   scheduleReposition();
 });
